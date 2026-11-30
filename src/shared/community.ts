@@ -16,6 +16,64 @@ export interface MilestoneInfo {
   isRestored: boolean;
 }
 
+export interface CuratedPuzzleMeta {
+  id: string;
+  sector: string;
+  difficulty: 'EASY' | 'NORMAL' | 'HARD';
+  moveLimit: number;
+}
+
+export const CURATED_PUZZLE_METADATA: readonly CuratedPuzzleMeta[] = [
+  { id: 'sector-084', sector: 'SECTOR // 084', difficulty: 'NORMAL', moveLimit: 24 },
+  { id: 'sector-012', sector: 'SECTOR // 012', difficulty: 'EASY', moveLimit: 16 },
+  { id: 'sector-067', sector: 'SECTOR // 067', difficulty: 'EASY', moveLimit: 18 },
+  { id: 'sector-145', sector: 'SECTOR // 145', difficulty: 'NORMAL', moveLimit: 24 },
+  { id: 'sector-219', sector: 'SECTOR // 219', difficulty: 'HARD', moveLimit: 28 },
+] as const;
+
+export const ANCHOR_EPOCH_UTC_MS = Date.UTC(2026, 0, 1);
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * Calculates the sequential day cycle number since the anchor epoch (1-indexed).
+ */
+export function getCycleNumber(date: Date = new Date()): number {
+  const currentUtcDay = Date.UTC(
+    date.getUTCFullYear(),
+    date.getUTCMonth(),
+    date.getUTCDate()
+  );
+  const diffDays = Math.floor((currentUtcDay - ANCHOR_EPOCH_UTC_MS) / MS_PER_DAY);
+  return Math.max(1, diffDays + 1);
+}
+
+/**
+ * Deterministically maps a date to an index within the curated puzzle pool.
+ */
+export function getDailyPuzzleIndex(
+  date: Date = new Date(),
+  poolLength: number = CURATED_PUZZLE_METADATA.length
+): number {
+  if (poolLength <= 0) return 0;
+  const cycle = getCycleNumber(date);
+  return ((cycle - 1) % poolLength + poolLength) % poolLength;
+}
+
+/**
+ * Retrieves the expected official puzzle metadata for the given date.
+ */
+export function getExpectedPuzzleForDate(
+  date: Date = new Date(),
+  pool: readonly CuratedPuzzleMeta[] = CURATED_PUZZLE_METADATA
+): CuratedPuzzleMeta {
+  const index = getDailyPuzzleIndex(date, pool.length);
+  const puzzle = pool[index];
+  if (!puzzle) {
+    throw new Error(`No puzzle available for index ${index}`);
+  }
+  return puzzle;
+}
+
 /**
  * Generates the standardized UTC date key string: YYYY-MM-DD.
  * Shared between client and server for consistent global daily campaign boundaries.

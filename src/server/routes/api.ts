@@ -11,6 +11,7 @@ import type {
 import {
   calculateMilestone,
   DEFAULT_COMMUNITY_GOAL,
+  getExpectedPuzzleForDate,
   getUtcDateKey,
 } from '../../shared/community';
 
@@ -111,7 +112,10 @@ api.post('/decrement', async (c) => {
 api.get('/community/status', async (c) => {
   try {
     const activeDateKey = getUtcDateKey();
-    const requestedDateKey = c.req.query('dateKey') || activeDateKey;
+    const queryDate = c.req.query('dateKey');
+    const requestedDateKey = queryDate && /^\d{4}-\d{2}-\d{2}$/.test(queryDate)
+      ? queryDate
+      : activeDateKey;
 
     const repairsKey = `patchwork:campaign:${requestedDateKey}:repairs`;
     const contributorsKey = `patchwork:campaign:${requestedDateKey}:contributors`;
@@ -122,7 +126,13 @@ api.get('/community/status', async (c) => {
       reddit.getCurrentUsername().catch(() => null),
     ]);
 
-    const totalRepairs = repairsRaw ? parseInt(repairsRaw, 10) : 0;
+    const counterTotal = repairsRaw ? parseInt(repairsRaw, 10) : 0;
+    // Self-healing: counter must reflect at least the unique recorded contributors
+    const totalRepairs = Math.max(counterTotal, contributorsCount);
+    if (contributorsCount > counterTotal) {
+      await redis.set(repairsKey, contributorsCount.toString()).catch(() => {});
+    }
+
     const milestoneInfo = calculateMilestone(totalRepairs, DEFAULT_COMMUNITY_GOAL);
 
     let userContributed = false;
@@ -131,10 +141,14 @@ api.get('/community/status', async (c) => {
       userContributed = Boolean(userRecord);
     }
 
+    // Resolve official expected puzzle ID for the requested campaign date
+    const expectedDate = new Date(`${requestedDateKey}T00:00:00.000Z`);
+    const expectedPuzzle = getExpectedPuzzleForDate(expectedDate);
+
     const response: CommunityStatusResponse = {
       type: 'community_status',
       dateKey: requestedDateKey,
-      puzzleId: `daily-${requestedDateKey}`,
+      puzzleId: expectedPuzzle.id,
       totalRepairs,
       goal: DEFAULT_COMMUNITY_GOAL,
       uniqueContributors: contributorsCount,
@@ -162,11 +176,21 @@ api.post('/community/contribute', async (c) => {
   try {
     const body = await c.req.json<CommunityContributeRequest>().catch(() => null);
 
-    if (!body || !body.dateKey) {
+    if (!body || typeof body !== 'object') {
       return c.json<ErrorResponse>(
         {
           status: 'error',
-          message: 'Invalid payload: dateKey is required',
+          message: 'Malformed JSON payload: object expected',
+        },
+        400
+      );
+    }
+
+    if (typeof body.dateKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.dateKey)) {
+      return c.json<ErrorResponse>(
+        {
+          status: 'error',
+          message: 'Invalid payload: dateKey is required in YYYY-MM-DD format',
         },
         400
       );
@@ -174,10 +198,13 @@ api.post('/community/contribute', async (c) => {
 
     const activeDateKey = getUtcDateKey();
 
-    // Guard: Prevent contributions to obsolete or future campaigns
+    // Guard 1: Date mismatch - prevent contributions to obsolete or future campaigns
     if (body.dateKey !== activeDateKey) {
-      const pastRepairs = await redis.get(`patchwork:campaign:${body.dateKey}:repairs`);
-      const pastTotal = pastRepairs ? parseInt(pastRepairs, 10) : 0;
+      const [pastRepairs, pastContributors] = await Promise.all([
+        redis.get(`patchwork:campaign:${body.dateKey}:repairs`),
+        redis.hLen(`patchwork:campaign:${body.dateKey}:contributors`),
+      ]);
+      const pastTotal = Math.max(pastRepairs ? parseInt(pastRepairs, 10) : 0, pastContributors);
       const pastMilestone = calculateMilestone(pastTotal, DEFAULT_COMMUNITY_GOAL);
 
       const mismatchResponse: CommunityContributeResponse = {
@@ -188,7 +215,7 @@ api.post('/community/contribute', async (c) => {
         message: 'Campaign for this date has concluded or is not active',
         totalRepairs: pastTotal,
         goal: DEFAULT_COMMUNITY_GOAL,
-        uniqueContributors: await redis.hLen(`patchwork:campaign:${body.dateKey}:contributors`),
+        uniqueContributors: pastContributors,
         milestone: pastMilestone.milestone,
         milestoneLabel: pastMilestone.label,
         isGoalReached: pastMilestone.isRestored,
@@ -197,6 +224,53 @@ api.post('/community/contribute', async (c) => {
       return c.json(mismatchResponse, 400);
     }
 
+    // Guard 2: Puzzle ID validation against expected daily pool
+    const expectedPuzzle = getExpectedPuzzleForDate();
+    if (typeof body.puzzleId !== 'string' || body.puzzleId !== expectedPuzzle.id) {
+      return c.json<ErrorResponse>(
+        {
+          status: 'error',
+          message: `Invalid puzzleId: expected ${expectedPuzzle.id}, received ${body.puzzleId ?? 'none'}`,
+        },
+        400
+      );
+    }
+
+    // Guard 3: Moves used validation against puzzle budget
+    if (
+      typeof body.movesUsed !== 'number' ||
+      !Number.isInteger(body.movesUsed) ||
+      body.movesUsed <= 0 ||
+      body.movesUsed > expectedPuzzle.moveLimit
+    ) {
+      return c.json<ErrorResponse>(
+        {
+          status: 'error',
+          message: `Invalid movesUsed: must be an integer between 1 and ${expectedPuzzle.moveLimit}`,
+        },
+        400
+      );
+    }
+
+    // Guard 4: Client token format validation (if provided)
+    if (body.clientToken !== undefined) {
+      if (
+        typeof body.clientToken !== 'string' ||
+        body.clientToken.length < 8 ||
+        body.clientToken.length > 64 ||
+        !/^[a-zA-Z0-9_-]+$/.test(body.clientToken)
+      ) {
+        return c.json<ErrorResponse>(
+          {
+            status: 'error',
+            message: 'Invalid clientToken format: must be 8-64 alphanumeric characters',
+          },
+          400
+        );
+      }
+    }
+
+    // Contributor identity: prioritize trusted Reddit username; fallback to validated client token
     const username = await reddit.getCurrentUsername().catch(() => null);
     const contributorId = username
       ? `user:${username}`
@@ -208,7 +282,7 @@ api.post('/community/contribute', async (c) => {
       return c.json<ErrorResponse>(
         {
           status: 'error',
-          message: 'Unable to identify contributor session',
+          message: 'Unable to identify contributor session: authenticated Reddit user or clientToken required',
         },
         400
       );
@@ -225,10 +299,19 @@ api.post('/community/contribute', async (c) => {
     );
 
     if (isFirstContribution === 1) {
-      // First genuine completion for this user today: increment community total
-      const newTotal = await redis.incrBy(repairsKey, 1);
+      // First genuine completion for this user today: increment community total with rollback safety
+      let newTotal: number;
+      try {
+        newTotal = await redis.incrBy(repairsKey, 1);
+      } catch (incrError) {
+        // Rollback hash registration if counter increment fails so the user is not locked out
+        await redis.hDel(contributorsKey, [contributorId]).catch(() => {});
+        throw incrError;
+      }
+
       const uniqueCount = await redis.hLen(contributorsKey);
-      const milestoneInfo = calculateMilestone(newTotal, DEFAULT_COMMUNITY_GOAL);
+      const safeTotal = Math.max(newTotal, uniqueCount);
+      const milestoneInfo = calculateMilestone(safeTotal, DEFAULT_COMMUNITY_GOAL);
 
       const successResponse: CommunityContributeResponse = {
         type: 'community_contribute',
@@ -236,7 +319,7 @@ api.post('/community/contribute', async (c) => {
         contributed: true,
         duplicate: false,
         message: 'Repair verified! Community grid restored +1',
-        totalRepairs: newTotal,
+        totalRepairs: safeTotal,
         goal: DEFAULT_COMMUNITY_GOAL,
         uniqueContributors: uniqueCount,
         milestone: milestoneInfo.milestone,
@@ -246,10 +329,13 @@ api.post('/community/contribute', async (c) => {
 
       return c.json(successResponse);
     } else {
-      // Already contributed today: return duplicate response without incrementing counter
-      const currentRepairsRaw = await redis.get(repairsKey);
-      const currentTotal = currentRepairsRaw ? parseInt(currentRepairsRaw, 10) : 0;
-      const uniqueCount = await redis.hLen(contributorsKey);
+      // Already contributed today: idempotent response without incrementing counter
+      const [currentRepairsRaw, uniqueCount] = await Promise.all([
+        redis.get(repairsKey),
+        redis.hLen(contributorsKey),
+      ]);
+      const currentCounter = currentRepairsRaw ? parseInt(currentRepairsRaw, 10) : 0;
+      const currentTotal = Math.max(currentCounter, uniqueCount);
       const milestoneInfo = calculateMilestone(currentTotal, DEFAULT_COMMUNITY_GOAL);
 
       const duplicateResponse: CommunityContributeResponse = {

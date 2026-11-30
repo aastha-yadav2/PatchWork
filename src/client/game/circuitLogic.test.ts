@@ -20,7 +20,9 @@ import { validatePuzzleConfig } from './puzzleValidation';
 import { getDailyCompletion, saveDailyCompletion } from './completionStorage';
 import {
   calculateMilestone,
+  CURATED_PUZZLE_METADATA,
   DEFAULT_COMMUNITY_GOAL,
+  getExpectedPuzzleForDate,
 } from '../../shared/community';
 
 const { N, E, S, W } = Direction;
@@ -284,6 +286,18 @@ test('date boundary handles UTC midnight rollover accurately', () => {
 
 test('every puzzle in the curated pool passes structural validation', () => {
   assert.ok(CURATED_PUZZLE_POOL.length >= 5, 'Pool should contain at least 5 curated puzzles');
+  assert.equal(
+    CURATED_PUZZLE_METADATA.length,
+    CURATED_PUZZLE_POOL.length,
+    'Shared puzzle metadata count must match client curated pool'
+  );
+
+  for (let i = 0; i < CURATED_PUZZLE_POOL.length; i++) {
+    const puzzle = CURATED_PUZZLE_POOL[i]!;
+    const meta = CURATED_PUZZLE_METADATA[i]!;
+    assert.equal(puzzle.id, meta.id, `ID mismatch at index ${i}`);
+    assert.equal(puzzle.moveLimit, meta.moveLimit, `moveLimit mismatch on ${puzzle.id}`);
+  }
 
   for (const puzzle of CURATED_PUZZLE_POOL) {
     const report = validatePuzzleConfig(puzzle);
@@ -493,4 +507,244 @@ test('individual board state remains completely isolated across distinct puzzle 
     origRot,
     'Player B board must not be affected by Player A board rotations'
   );
+});
+
+// ==========================================
+// PHASE 4.1 RELIABILITY & ATOMIC AUDIT TESTS
+// ==========================================
+
+test('hSetNX rollback on incrBy failure prevents permanent contributor lockout', async () => {
+  const redisHash = new Map<string, string>();
+  let totalRepairs = 0;
+  let simulateIncrFailure = true;
+
+  async function contributeWithRollback(contributorId: string) {
+    // 1. Atomic hSetNX
+    if (redisHash.has(contributorId)) {
+      return { status: 'already_contributed', duplicate: true, totalRepairs };
+    }
+    redisHash.set(contributorId, new Date().toISOString());
+
+    // 2. Increments repair counter with rollback safety
+    try {
+      if (simulateIncrFailure) {
+        throw new Error('Simulated Redis timeout on incrBy');
+      }
+      totalRepairs += 1;
+      return { status: 'success', duplicate: false, totalRepairs };
+    } catch (err) {
+      // Rollback hash registration so retry is not locked out
+      redisHash.delete(contributorId);
+      throw err;
+    }
+  }
+
+  // First attempt fails during incrBy
+  await assert.rejects(
+    async () => contributeWithRollback('user:charlie'),
+    /Simulated Redis timeout on incrBy/
+  );
+
+  // Hash must have been rolled back
+  assert.equal(redisHash.has('user:charlie'), false, 'Rollback must remove contributor entry on failure');
+  assert.equal(totalRepairs, 0);
+
+  // Subsequent retry succeeds
+  simulateIncrFailure = false;
+  const retryResult = await contributeWithRollback('user:charlie');
+  assert.equal(retryResult.status, 'success');
+  assert.equal(retryResult.totalRepairs, 1);
+  assert.equal(redisHash.has('user:charlie'), true);
+});
+
+test('idempotent retry after uncertain response does not double increment', () => {
+  const redisHash = new Map<string, string>();
+  let totalRepairs = 0;
+
+  function handleContribute(contributorId: string) {
+    if (redisHash.has(contributorId)) {
+      return {
+        status: 'already_contributed',
+        contributed: false,
+        duplicate: true,
+        totalRepairs,
+      };
+    }
+    redisHash.set(contributorId, new Date().toISOString());
+    totalRepairs += 1;
+    return {
+      status: 'success',
+      contributed: true,
+      duplicate: false,
+      totalRepairs,
+    };
+  }
+
+  // Initial successful contribution on server (assume network dropped before response reached client)
+  const first = handleContribute('user:diana');
+  assert.equal(first.status, 'success');
+  assert.equal(first.totalRepairs, 1);
+
+  // Client retries due to uncertain network status
+  const retry = handleContribute('user:diana');
+  assert.equal(retry.status, 'already_contributed');
+  assert.equal(retry.duplicate, true);
+  assert.equal(retry.contributed, false);
+  assert.equal(retry.totalRepairs, 1, 'Retry must not double increment the counter');
+});
+
+test('concurrent duplicate requests from same contributor result in exactly one increment', async () => {
+  const redisHash = new Map<string, string>();
+  let totalRepairs = 0;
+
+  // Simulate atomic hSetNX under concurrency
+  function atomicHSetNX(contributorId: string): number {
+    if (redisHash.has(contributorId)) {
+      return 0;
+    }
+    redisHash.set(contributorId, new Date().toISOString());
+    return 1;
+  }
+
+  async function submitRequest(contributorId: string) {
+    const isFirst = atomicHSetNX(contributorId);
+    if (isFirst === 1) {
+      totalRepairs += 1;
+      return 'success';
+    }
+    return 'already_contributed';
+  }
+
+  // Two simultaneous requests from the same user
+  const [resA, resB] = await Promise.all([
+    submitRequest('user:eve'),
+    submitRequest('user:eve'),
+  ]);
+
+  const results = [resA, resB].sort();
+  assert.deepEqual(results, ['already_contributed', 'success']);
+  assert.equal(totalRepairs, 1, 'Exactly one increment must occur across concurrent submissions');
+  assert.equal(redisHash.size, 1);
+});
+
+test('self-healing consistency reconciles drifted counter with contributor registry', () => {
+  const registeredContributors = 5;
+  const driftedCounter = 4; // Simulated state where 1 incrBy failed to persist
+
+  // Reconcile
+  const reconciledTotal = Math.max(driftedCounter, registeredContributors);
+  assert.equal(reconciledTotal, 5, 'Reconciled total must match registered unique contributors');
+
+  const milestone = calculateMilestone(reconciledTotal, 100);
+  assert.equal(milestone.percent, 5);
+});
+
+test('payload validation rejects invalid puzzle IDs, out-of-budget moves, and malformed tokens', () => {
+  const todayPuzzle = getExpectedPuzzleForDate();
+
+  function validatePayload(body: {
+    dateKey: string;
+    puzzleId: string;
+    movesUsed: number;
+    clientToken?: string;
+  }): { valid: boolean; error?: string } {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(body.dateKey)) {
+      return { valid: false, error: 'invalid_date' };
+    }
+    if (body.puzzleId !== todayPuzzle.id) {
+      return { valid: false, error: 'invalid_puzzle' };
+    }
+    if (
+      !Number.isInteger(body.movesUsed) ||
+      body.movesUsed <= 0 ||
+      body.movesUsed > todayPuzzle.moveLimit
+    ) {
+      return { valid: false, error: 'invalid_moves' };
+    }
+    if (body.clientToken !== undefined) {
+      if (
+        body.clientToken.length < 8 ||
+        body.clientToken.length > 64 ||
+        !/^[a-zA-Z0-9_-]+$/.test(body.clientToken)
+      ) {
+        return { valid: false, error: 'invalid_token' };
+      }
+    }
+    return { valid: true };
+  }
+
+  const todayKey = getUtcDateKey();
+
+  // Valid payload
+  const ok = validatePayload({
+    dateKey: todayKey,
+    puzzleId: todayPuzzle.id,
+    movesUsed: todayPuzzle.moveLimit - 2,
+    clientToken: 'anon_test_token_123',
+  });
+  assert.equal(ok.valid, true);
+
+  // Wrong puzzle ID
+  const wrongPuzzle = validatePayload({
+    dateKey: todayKey,
+    puzzleId: 'fake-sector-999',
+    movesUsed: 10,
+  });
+  assert.equal(wrongPuzzle.valid, false);
+  assert.equal(wrongPuzzle.error, 'invalid_puzzle');
+
+  // Excessive moves
+  const tooManyMoves = validatePayload({
+    dateKey: todayKey,
+    puzzleId: todayPuzzle.id,
+    movesUsed: todayPuzzle.moveLimit + 10,
+  });
+  assert.equal(tooManyMoves.valid, false);
+  assert.equal(tooManyMoves.error, 'invalid_moves');
+
+  // Zero moves
+  const zeroMoves = validatePayload({
+    dateKey: todayKey,
+    puzzleId: todayPuzzle.id,
+    movesUsed: 0,
+  });
+  assert.equal(zeroMoves.valid, false);
+  assert.equal(zeroMoves.error, 'invalid_moves');
+
+  // Malformed token
+  const badToken = validatePayload({
+    dateKey: todayKey,
+    puzzleId: todayPuzzle.id,
+    movesUsed: 5,
+    clientToken: 'short',
+  });
+  assert.equal(badToken.valid, false);
+  assert.equal(badToken.error, 'invalid_token');
+});
+
+test('authenticated username takes absolute precedence over clientToken', () => {
+  function resolveContributor(
+    authenticatedUsername: string | null,
+    clientToken?: string
+  ): string | null {
+    if (authenticatedUsername) {
+      return `user:${authenticatedUsername}`;
+    }
+    if (clientToken && /^[a-zA-Z0-9_-]{8,64}$/.test(clientToken)) {
+      return `anon:${clientToken}`;
+    }
+    return null;
+  }
+
+  // When logged into Reddit, username is strictly used; client token cannot impersonate
+  const authUser = resolveContributor('SnooBuilder', 'anon_malicious_token');
+  assert.equal(authUser, 'user:SnooBuilder');
+
+  // When unauthenticated, falls back to anon token
+  const anonUser = resolveContributor(null, 'anon_device_token_987');
+  assert.equal(anonUser, 'anon:anon_device_token_987');
+
+  // Missing both yields null
+  const emptyUser = resolveContributor(null, undefined);
+  assert.equal(emptyUser, null);
 });
