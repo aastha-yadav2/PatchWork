@@ -1,0 +1,101 @@
+@import 'tailwindcss';
+
+@layer utilities {
+  .bg-grid-pattern {
+    background-color: #070b13;
+    background-image: 
+      radial-gradient(ellipse 90% 60% at 50% -10%, rgba(0, 240, 255, 0.12) 0%, transparent 70%),
+      radial-gradient(ellipse 60% 40% at 50% 100%, rgba(255, 122, 0, 0.05) 0%, transparent 70%),
+      linear-gradient(to right, rgba(0, 240, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(0, 240, 255, 0.035) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 20px 20px, 20px 20px;
+  }
+
+  .glow-cyan-sm {
+    box-shadow: 0 0 10px rgba(0, 240, 255, 0.22);
+  }
+
+  .glow-cyan-md {
+    box-shadow: 0 0 20px rgba(0, 240, 255, 0.35);
+  }
+
+  .glow-orange-sm {
+    box-shadow: 0 0 10px rgba(255, 132, 0, 0.4);
+  }
+
+  .text-glow-cyan {
+    text-shadow: 0 0 14px rgba(0, 240, 255, 0.5);
+  }
+}
+
+@keyframes signalPulse {
+  0%, 100% {
+    opacity: 0.35;
+    stroke-dashoffset: 40;
+  }
+  50% {
+    opacity: 1;
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes beaconPing {
+  0% {
+    transform: scale(0.95);
+    box-shadow: 0 0 0 0 rgba(0, 240, 255, 0.7);
+  }
+  70% {
+    transform: scale(1);
+    box-shadow: 0 0 0 6px rgba(0, 240, 255, 0);
+  }
+  100% {
+    transform: scale(0.95);
+    box-shadow: 0 0 0 0 rgba(0, 240, 255, 0);
+  }
+}
+
+@keyframes energyTravel {
+  0% {
+    stroke-dashoffset: 48;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes fadeInRise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-signal-pulse {
+  animation: signalPulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.animate-beacon {
+  animation: beaconPing 2.4s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.animate-energy-line {
+  stroke-dasharray: 6 10;
+  animation: energyTravel 2s linear infinite;
+}
+
+.animate-entrance {
+  animation: fadeInRise 0.45s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-signal-pulse,
+  .animate-beacon,
+  .animate-energy-line,
+  .animate-entrance {
+    animation: none !important;
+  }
+}

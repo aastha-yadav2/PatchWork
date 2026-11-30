@@ -1,0 +1,496 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Direction } from './circuitTypes';
+import type { TileData } from './circuitTypes';
+import {
+  calculateRotatedMask,
+  rotateMask,
+  rotateMaskSteps,
+  simulateCircuit,
+} from './circuitLogic';
+import { DAILY_PUZZLE, initializePuzzle } from './puzzleData';
+import {
+  getCycleNumber,
+  getDailyPuzzle,
+  getDailyPuzzleIndex,
+  getUtcDateKey,
+} from './dailyEngine';
+import { CURATED_PUZZLE_POOL } from './puzzlePool';
+import { validatePuzzleConfig } from './puzzleValidation';
+import { getDailyCompletion, saveDailyCompletion } from './completionStorage';
+import {
+  calculateMilestone,
+  DEFAULT_COMMUNITY_GOAL,
+} from '../../shared/community';
+
+const { N, E, S, W } = Direction;
+
+// ==========================================
+// PHASE 2 & 2.1 REGRESSION TESTS
+// ==========================================
+
+test('rotateMask rotates 90 degrees clockwise accurately', () => {
+  assert.equal(rotateMask(N), E);
+  assert.equal(rotateMask(E), S);
+  assert.equal(rotateMask(S), W);
+  assert.equal(rotateMask(W), N);
+
+  assert.equal(rotateMask(N | E), E | S);
+  assert.equal(rotateMask(N | S), E | W);
+  assert.equal(rotateMask(N | E | W), E | S | N);
+  assert.equal(rotateMask(N | E | S | W), N | E | S | W);
+});
+
+test('rotateMaskSteps rotates multi-step accurately', () => {
+  assert.equal(rotateMaskSteps(N, 0), N);
+  assert.equal(rotateMaskSteps(N, 1), E);
+  assert.equal(rotateMaskSteps(N, 2), S);
+  assert.equal(rotateMaskSteps(N, 3), W);
+  assert.equal(rotateMaskSteps(N, 4), N);
+});
+
+test('calculateRotatedMask correctly maps angles to mask', () => {
+  assert.equal(calculateRotatedMask(N, 0), N);
+  assert.equal(calculateRotatedMask(N, 90), E);
+  assert.equal(calculateRotatedMask(N, 180), S);
+  assert.equal(calculateRotatedMask(N, 270), W);
+  assert.equal(calculateRotatedMask(N, 360), N);
+});
+
+test('electricity only flows through matching reciprocal ports', () => {
+  const powerTile: TileData = {
+    id: 'pwr',
+    type: 'power',
+    row: 0,
+    col: 0,
+    baseMask: E,
+    rotation: 0,
+    currentMask: E,
+    isRotatable: false,
+  };
+
+  const matchingRx: TileData = {
+    id: 'rx',
+    type: 'receiver',
+    row: 0,
+    col: 1,
+    baseMask: W,
+    rotation: 0,
+    currentMask: W,
+    isRotatable: false,
+  };
+
+  const res1 = simulateCircuit([powerTile, matchingRx], 2);
+  assert.equal(res1.isAllPowered, true);
+  assert.equal(res1.poweredReceivers, 1);
+  assert.ok(res1.poweredTileIds.has('pwr'));
+  assert.ok(res1.poweredTileIds.has('rx'));
+  assert.equal((res1.activePorts.get('pwr') ?? 0) & E, E, 'Power source E port should be active');
+
+  const mismatchedRx: TileData = {
+    ...matchingRx,
+    currentMask: S,
+  };
+
+  const res2 = simulateCircuit([powerTile, mismatchedRx], 2);
+  assert.equal(res2.isAllPowered, false);
+  assert.equal(res2.poweredReceivers, 0);
+  assert.ok(res2.poweredTileIds.has('pwr'));
+  assert.ok(!res2.poweredTileIds.has('rx'));
+  assert.equal(
+    (res2.activePorts.get('pwr') ?? 0) & E,
+    0,
+    'Power source outgoing wire should remain unenergized when neighbor does not reciprocate'
+  );
+});
+
+test('blocked tiles cannot conduct electricity or be powered', () => {
+  const powerTile: TileData = {
+    id: 'pwr',
+    type: 'power',
+    row: 0,
+    col: 0,
+    baseMask: E,
+    rotation: 0,
+    currentMask: E,
+    isRotatable: false,
+  };
+
+  const blockedTile: TileData = {
+    id: 'blk',
+    type: 'blocked',
+    row: 0,
+    col: 1,
+    baseMask: W | E,
+    rotation: 0,
+    currentMask: W | E,
+    isRotatable: false,
+  };
+
+  const rxTile: TileData = {
+    id: 'rx',
+    type: 'receiver',
+    row: 0,
+    col: 2,
+    baseMask: W,
+    rotation: 0,
+    currentMask: W,
+    isRotatable: false,
+  };
+
+  const res = simulateCircuit([powerTile, blockedTile, rxTile], 3);
+  assert.equal(res.isAllPowered, false);
+  assert.ok(!res.poweredTileIds.has('blk'), 'Blocked tiles must never be in poweredTileIds');
+  assert.ok(!res.poweredTileIds.has('rx'), 'Power must not pass through blocked tile');
+});
+
+test('unsolved initial puzzle does not start already solved', () => {
+  const initialTiles = initializePuzzle(DAILY_PUZZLE);
+  const result = simulateCircuit(initialTiles, 5);
+
+  assert.equal(result.totalReceivers, 3);
+  assert.equal(result.isAllPowered, false, 'Initial scrambled puzzle must not be pre-solved');
+});
+
+test('fixed tiles cannot have rotatable state', () => {
+  const initialTiles = initializePuzzle(DAILY_PUZZLE);
+  for (const t of initialTiles) {
+    if (t.type === 'power' || t.type === 'receiver' || t.type === 'blocked') {
+      assert.equal(t.isRotatable, false, `Tile ${t.id} of type ${t.type} must not be rotatable`);
+    }
+  }
+});
+
+test('exact 15-move sequence from initial daily puzzle solves all 3 receivers', () => {
+  let tiles = initializePuzzle(CURATED_PUZZLE_POOL[0]!);
+  const moves: Array<{ id: string; targetDeg: number }> = [
+    { id: 'tile-1-1', targetDeg: 0 },
+    { id: 'tile-1-2', targetDeg: 180 },
+    { id: 'tile-1-2', targetDeg: 270 },
+    { id: 'tile-1-2', targetDeg: 0 },
+    { id: 'tile-1-3', targetDeg: 270 },
+    { id: 'tile-1-3', targetDeg: 0 },
+    { id: 'tile-2-1', targetDeg: 180 },
+    { id: 'tile-2-1', targetDeg: 270 },
+    { id: 'tile-2-1', targetDeg: 0 },
+    { id: 'tile-2-3', targetDeg: 270 },
+    { id: 'tile-2-3', targetDeg: 0 },
+    { id: 'tile-3-1', targetDeg: 180 },
+    { id: 'tile-3-1', targetDeg: 270 },
+    { id: 'tile-3-1', targetDeg: 0 },
+    { id: 'tile-3-2', targetDeg: 0 },
+  ];
+
+  for (let i = 0; i < moves.length; i++) {
+    const move = moves[i]!;
+    const tIdx = tiles.findIndex((t) => t.id === move.id);
+    const target = tiles[tIdx]!;
+    const newRot = (target.rotation + 90) % 360;
+
+    tiles = [...tiles];
+    tiles[tIdx] = {
+      ...target,
+      rotation: newRot,
+      currentMask: calculateRotatedMask(target.baseMask, newRot),
+    };
+  }
+
+  const finalSim = simulateCircuit(tiles, 5);
+  assert.equal(finalSim.poweredReceivers, 3);
+  assert.equal(finalSim.isAllPowered, true, 'All 3 receivers must be powered after 15 moves');
+});
+
+test('optimal 8-move shortcut sequence from initial daily puzzle solves all 3 receivers', () => {
+  let tiles = initializePuzzle(CURATED_PUZZLE_POOL[0]!);
+  const moves: string[] = [
+    'tile-1-1',
+    'tile-1-2',
+    'tile-1-2',
+    'tile-2-3',
+    'tile-2-3',
+    'tile-3-3',
+    'tile-3-3',
+    'tile-3-3',
+  ];
+
+  for (const id of moves) {
+    const tIdx = tiles.findIndex((t) => t.id === id);
+    const target = tiles[tIdx]!;
+    const newRot = (target.rotation + 90) % 360;
+    tiles = [...tiles];
+    tiles[tIdx] = {
+      ...target,
+      rotation: newRot,
+      currentMask: calculateRotatedMask(target.baseMask, newRot),
+    };
+  }
+
+  const finalSim = simulateCircuit(tiles, 5);
+  assert.equal(finalSim.poweredReceivers, 3);
+  assert.equal(finalSim.isAllPowered, true, 'Optimal 8-move solution must power all receivers');
+});
+
+// ==========================================
+// PHASE 3: DAILY CHALLENGE ENGINE TESTS
+// ==========================================
+
+test('getUtcDateKey generates consistent UTC YYYY-MM-DD keys', () => {
+  const d1 = new Date('2026-11-24T12:00:00Z');
+  assert.equal(getUtcDateKey(d1), '2026-11-24');
+
+  const d2 = new Date('2026-01-01T00:00:00Z');
+  assert.equal(getUtcDateKey(d2), '2026-01-01');
+
+  const d3 = new Date('2026-12-31T23:59:59.999Z');
+  assert.equal(getUtcDateKey(d3), '2026-12-31');
+});
+
+test('same date produces the exact same puzzle deterministically', () => {
+  const dateA = new Date('2026-11-24T05:00:00Z');
+  const dateB = new Date('2026-11-24T22:30:00Z');
+
+  const puzzleA = getDailyPuzzle(dateA);
+  const puzzleB = getDailyPuzzle(dateB);
+
+  assert.equal(puzzleA.id, puzzleB.id);
+  assert.equal(puzzleA.sector, puzzleB.sector);
+  assert.equal(puzzleA.moveLimit, puzzleB.moveLimit);
+});
+
+test('different dates cycle through different puzzles', () => {
+  const day1 = new Date('2026-11-24T12:00:00Z');
+  const day2 = new Date('2026-11-25T12:00:00Z');
+
+  const idx1 = getDailyPuzzleIndex(day1, CURATED_PUZZLE_POOL.length);
+  const idx2 = getDailyPuzzleIndex(day2, CURATED_PUZZLE_POOL.length);
+
+  assert.notEqual(idx1, idx2, 'Consecutive dates must advance to next puzzle index');
+  assert.equal((idx1 + 1) % CURATED_PUZZLE_POOL.length, idx2);
+});
+
+test('date boundary handles UTC midnight rollover accurately', () => {
+  const rightBeforeMidnight = new Date('2026-11-24T23:59:59.999Z');
+  const rightAtMidnight = new Date('2026-11-25T00:00:00.000Z');
+
+  assert.equal(getUtcDateKey(rightBeforeMidnight), '2026-11-24');
+  assert.equal(getUtcDateKey(rightAtMidnight), '2026-11-25');
+
+  const puzzleBefore = getDailyPuzzle(rightBeforeMidnight);
+  const puzzleAfter = getDailyPuzzle(rightAtMidnight);
+
+  assert.notEqual(puzzleBefore.id, puzzleAfter.id);
+  assert.equal(getCycleNumber(rightAtMidnight), getCycleNumber(rightBeforeMidnight) + 1);
+});
+
+test('every puzzle in the curated pool passes structural validation', () => {
+  assert.ok(CURATED_PUZZLE_POOL.length >= 5, 'Pool should contain at least 5 curated puzzles');
+
+  for (const puzzle of CURATED_PUZZLE_POOL) {
+    const report = validatePuzzleConfig(puzzle);
+    assert.ok(
+      report.isValid,
+      `Puzzle ${puzzle.id} failed validation: ${report.errors.join(', ')}`
+    );
+  }
+});
+
+test('every puzzle in curated pool is solvable within its move budget', () => {
+  for (const puzzle of CURATED_PUZZLE_POOL) {
+    assert.ok(
+      ['EASY', 'NORMAL', 'HARD'].includes(puzzle.difficulty),
+      `Invalid difficulty ${puzzle.difficulty} on ${puzzle.id}`
+    );
+
+    const initialTiles = initializePuzzle(puzzle);
+    const initialSim = simulateCircuit(initialTiles, puzzle.gridSize);
+    assert.equal(
+      initialSim.isAllPowered,
+      false,
+      `Puzzle ${puzzle.id} must not start in winning state`
+    );
+
+    // Target alignment check
+    const solvedTiles = initialTiles.map((t) => {
+      if (t.isRotatable) {
+        return { ...t, rotation: 0, currentMask: t.baseMask };
+      }
+      return t;
+    });
+
+    const solvedSim = simulateCircuit(solvedTiles, puzzle.gridSize);
+    assert.equal(
+      solvedSim.isAllPowered,
+      true,
+      `Puzzle ${puzzle.id} must be winning when aligned`
+    );
+    assert.ok(
+      puzzle.moveLimit >= (puzzle.solutionMoves ?? 8),
+      `Move limit ${puzzle.moveLimit} must be >= solution moves on ${puzzle.id}`
+    );
+  }
+});
+
+test('reset retains the current daily puzzle and does not switch puzzles', () => {
+  const currentDaily = getDailyPuzzle();
+  const tiles1 = initializePuzzle(currentDaily);
+
+  // Simulate a rotation
+  const tIdx = tiles1.findIndex((t) => t.isRotatable);
+  assert.ok(tIdx !== -1);
+  const target = tiles1[tIdx]!;
+  const newRot = (target.rotation + 90) % 360;
+  tiles1[tIdx] = {
+    ...target,
+    rotation: newRot,
+    currentMask: calculateRotatedMask(target.baseMask, newRot),
+  };
+
+  // Reset
+  const tilesReset = initializePuzzle(currentDaily);
+  assert.equal(tilesReset[tIdx]!.rotation, target.rotation, 'Reset must restore original rotation');
+  assert.equal(tilesReset.length, tiles1.length);
+});
+
+test('completion storage records and retrieves daily records', () => {
+  const testRecord = {
+    dateKey: '2026-11-24',
+    puzzleId: 'sector-084',
+    completed: true,
+    movesUsed: 14,
+    completedAt: '2026-11-24T12:00:00.000Z',
+  };
+
+  saveDailyCompletion(testRecord);
+  const retrieved = getDailyCompletion('2026-11-24');
+
+  assert.ok(retrieved !== null);
+  assert.equal(retrieved.dateKey, '2026-11-24');
+  assert.equal(retrieved.puzzleId, 'sector-084');
+  assert.equal(retrieved.completed, true);
+  assert.equal(retrieved.movesUsed, 14);
+
+  const missing = getDailyCompletion('1999-01-01');
+  assert.equal(missing, null);
+});
+
+// ==========================================
+// PHASE 4 COMMUNITY RESTORATION TESTS
+// ==========================================
+
+test('calculateMilestone returns correct tiers and clamps percent at 100%', () => {
+  const goal = 100;
+
+  // 0% - Signal Offline
+  const m0 = calculateMilestone(0, goal);
+  assert.equal(m0.tier, 0);
+  assert.equal(m0.label, 'Signal Offline');
+  assert.equal(m0.percent, 0);
+  assert.equal(m0.isRestored, false);
+
+  // 24% - Signal Offline
+  const m24 = calculateMilestone(24, goal);
+  assert.equal(m24.tier, 0);
+  assert.equal(m24.percent, 24);
+
+  // 25% - Signal Stabilizing
+  const m25 = calculateMilestone(25, goal);
+  assert.equal(m25.tier, 1);
+  assert.equal(m25.label, 'Signal Stabilizing');
+  assert.equal(m25.percent, 25);
+  assert.equal(m25.isRestored, false);
+
+  // 50% - Signal Reconnected
+  const m50 = calculateMilestone(50, goal);
+  assert.equal(m50.tier, 2);
+  assert.equal(m50.label, 'Signal Reconnected');
+  assert.equal(m50.percent, 50);
+
+  // 75% - Network Recovering
+  const m75 = calculateMilestone(75, goal);
+  assert.equal(m75.tier, 3);
+  assert.equal(m75.label, 'Network Recovering');
+  assert.equal(m75.percent, 75);
+
+  // 100% - Sector Restored
+  const m100 = calculateMilestone(100, goal);
+  assert.equal(m100.tier, 4);
+  assert.equal(m100.label, 'Sector Restored');
+  assert.equal(m100.percent, 100);
+  assert.equal(m100.isRestored, true);
+
+  // Overflow clamped to 100%
+  const m250 = calculateMilestone(250, goal);
+  assert.equal(m250.tier, 4);
+  assert.equal(m250.percent, 100, 'Percentages above goal must clamp to 100');
+  assert.equal(m250.isRestored, true);
+
+  // Default goal fallback
+  const mDefault = calculateMilestone(50);
+  assert.equal(mDefault.percent, Math.round((50 / DEFAULT_COMMUNITY_GOAL) * 100));
+});
+
+test('getUtcDateKey returns strictly YYYY-MM-DD in UTC', () => {
+  const dateKey = getUtcDateKey();
+  assert.match(dateKey, /^\d{4}-\d{2}-\d{2}$/);
+
+  // Cross-midnight boundary test
+  const dateEvening = new Date('2026-11-30T23:59:59.999Z');
+  const dateMorning = new Date('2026-12-01T00:00:00.001Z');
+
+  assert.equal(getUtcDateKey(dateEvening), '2026-11-30');
+  assert.equal(getUtcDateKey(dateMorning), '2026-12-01');
+});
+
+test('duplicate prevention prevents duplicate increments for identical contributor', () => {
+  // Simulate the server-side Redis hSetNX behavior in-memory
+  const redisHash = new Map<string, string>();
+  let totalRepairs = 0;
+
+  function simulateContribute(contributorId: string) {
+    if (redisHash.has(contributorId)) {
+      return { status: 'duplicate', totalRepairs, uniqueContributors: redisHash.size };
+    }
+    redisHash.set(contributorId, new Date().toISOString());
+    totalRepairs += 1;
+    return { status: 'success', totalRepairs, uniqueContributors: redisHash.size };
+  }
+
+  // 1st contribution
+  const res1 = simulateContribute('user:alice');
+  assert.equal(res1.status, 'success');
+  assert.equal(res1.totalRepairs, 1);
+  assert.equal(res1.uniqueContributors, 1);
+
+  // 2nd contribution from same user -> duplicate rejected
+  const res2 = simulateContribute('user:alice');
+  assert.equal(res2.status, 'duplicate');
+  assert.equal(res2.totalRepairs, 1, 'Total repairs must not increment on duplicate');
+  assert.equal(res2.uniqueContributors, 1);
+
+  // Contribution from distinct user -> success
+  const res3 = simulateContribute('user:bob');
+  assert.equal(res3.status, 'success');
+  assert.equal(res3.totalRepairs, 2);
+  assert.equal(res3.uniqueContributors, 2);
+});
+
+test('individual board state remains completely isolated across distinct puzzle sessions', () => {
+  const currentDaily = getDailyPuzzle();
+  const playerA = initializePuzzle(currentDaily);
+  const playerB = initializePuzzle(currentDaily);
+
+  // Player A rotates tile 0
+  const rotTile = playerA.find((t) => t.isRotatable);
+  assert.ok(rotTile);
+  const origRot = rotTile.rotation;
+  rotTile.rotation = (origRot + 90) % 360;
+
+  // Player B board must remain untouched
+  const playerBTile = playerB.find((t) => t.id === rotTile.id);
+  assert.ok(playerBTile);
+  assert.equal(
+    playerBTile.rotation,
+    origRot,
+    'Player B board must not be affected by Player A board rotations'
+  );
+});
