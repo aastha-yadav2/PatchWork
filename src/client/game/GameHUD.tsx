@@ -14,6 +14,7 @@ interface GameHUDProps {
   username?: string | null | undefined;
   communityRepairs?: number | undefined;
   communityGoal?: number | undefined;
+  currentStreak?: number | undefined;
 }
 
 export const GameHUD = ({
@@ -29,6 +30,7 @@ export const GameHUD = ({
   username,
   communityRepairs,
   communityGoal,
+  currentStreak,
 }: GameHUDProps) => {
   const movesRemaining = Math.max(0, moveLimit - movesUsed);
   const isLowMoves = movesRemaining <= 5;
@@ -61,6 +63,17 @@ export const GameHUD = ({
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Streak Badge */}
+          {currentStreak !== undefined && currentStreak > 0 && (
+            <span
+              className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded border border-orange-500/40 bg-orange-950/70 text-orange-300 flex items-center gap-1"
+              title={`${currentStreak} day repair streak active`}
+            >
+              <span>⚡</span>
+              <span>{currentStreak}D</span>
+            </span>
+          )}
+
           {/* Difficulty Badge */}
           <span
             className={`font-mono text-[9px] font-bold px-2 py-0.5 rounded border uppercase tracking-wider ${difficultyStyle}`}

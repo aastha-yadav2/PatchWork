@@ -24,6 +24,17 @@ import {
   DEFAULT_COMMUNITY_GOAL,
   getExpectedPuzzleForDate,
 } from '../../shared/community';
+import {
+  generateShareText,
+  copyToClipboard,
+  shareOrCopyResult,
+} from './shareService';
+import {
+  calculateStreaks,
+  parseUtcDateKey,
+  recordPersonalCompletion,
+  loadPersonalStats,
+} from './statsStorage';
 
 const { N, E, S, W } = Direction;
 
@@ -747,4 +758,261 @@ test('authenticated username takes absolute precedence over clientToken', () => 
   // Missing both yields null
   const emptyUser = resolveContributor(null, undefined);
   assert.equal(emptyUser, null);
+});
+
+// ==========================================
+// PHASE 5: SOCIAL, STREAK & SHARING TESTS
+// ==========================================
+
+test('generateShareText formats diagnostic report with optimal efficiency', () => {
+  const text = generateShareText({
+    sector: 'SECTOR // 084',
+    dateKey: '2026-11-30',
+    difficulty: 'NORMAL',
+    movesUsed: 8,
+    moveLimit: 24,
+    solutionMoves: 8,
+    poweredReceivers: 3,
+    totalReceivers: 3,
+    currentStreak: 3,
+  });
+
+  assert.ok(text.includes('PATCHWORK // DAILY REPAIR'));
+  assert.ok(text.includes('SECTOR: 084'));
+  assert.ok(text.includes('DATE: 2026-11-30'));
+  assert.ok(text.includes('DIFFICULTY: NORMAL'));
+  assert.ok(text.includes('MOVES: 8 (OPTIMAL)'));
+  assert.ok(text.includes('RECEIVERS: 3/3'));
+  assert.ok(text.includes('STREAK: 3 DAYS'));
+  assert.ok(text.includes('STATUS: SIGNAL RESTORED'));
+  assert.ok(text.includes('Restore the signal. One connection at a time.'));
+});
+
+test('generateShareText formats over-par move delta when moves exceed solution', () => {
+  const text = generateShareText({
+    sector: '012',
+    dateKey: '2026-11-30',
+    difficulty: 'EASY',
+    movesUsed: 12,
+    moveLimit: 16,
+    solutionMoves: 9,
+    poweredReceivers: 3,
+    totalReceivers: 3,
+    currentStreak: 1,
+  });
+
+  assert.ok(text.includes('MOVES: 12 (+3)'));
+  assert.equal(text.includes('STREAK:'), false, '1-day streak should not print streak line');
+});
+
+test('shareOrCopyResult falls back to clipboard when navigator.share is unavailable', async () => {
+  let clipboardContent = '';
+  const originalNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      clipboard: {
+        writeText: async (t: string) => {
+          clipboardContent = t;
+        },
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    const outcome = await shareOrCopyResult({
+      sector: '084',
+      dateKey: '2026-11-30',
+      difficulty: 'NORMAL',
+      movesUsed: 8,
+      moveLimit: 24,
+      poweredReceivers: 3,
+      totalReceivers: 3,
+    });
+
+    assert.equal(outcome.success, true);
+    assert.equal(outcome.method, 'clipboard');
+    assert.ok(clipboardContent.includes('SECTOR: 084'));
+
+    // Test direct copyToClipboard utility
+    const directCopied = await copyToClipboard('PATCHWORK DIRECT COPY TEST');
+    assert.equal(directCopied, true);
+    assert.equal(clipboardContent, 'PATCHWORK DIRECT COPY TEST');
+  } finally {
+    if (originalNavDesc) {
+      Object.defineProperty(globalThis, 'navigator', originalNavDesc);
+    }
+  }
+});
+
+test('shareOrCopyResult returns none when share is aborted by user', async () => {
+  const originalNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      share: async () => {
+        const err = new Error('User dismissed share');
+        err.name = 'AbortError';
+        throw err;
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    const outcome = await shareOrCopyResult({
+      sector: '084',
+      dateKey: '2026-11-30',
+      difficulty: 'NORMAL',
+      movesUsed: 8,
+      moveLimit: 24,
+      poweredReceivers: 3,
+      totalReceivers: 3,
+    });
+
+    assert.equal(outcome.success, false);
+    assert.equal(outcome.method, 'none');
+    assert.equal(outcome.error, 'Share cancelled');
+  } finally {
+    if (originalNavDesc) {
+      Object.defineProperty(globalThis, 'navigator', originalNavDesc);
+    }
+  }
+});
+
+test('parseUtcDateKey correctly parses YYYY-MM-DD strings to UTC timestamps', () => {
+  const ts = parseUtcDateKey('2026-11-30');
+  assert.equal(ts, Date.UTC(2026, 10, 30));
+  assert.ok(isNaN(parseUtcDateKey('invalid-date')));
+});
+
+test('calculateStreaks handles first completion today', () => {
+  const refDate = new Date('2026-11-30T12:00:00.000Z');
+  const res = calculateStreaks(['2026-11-30'], refDate);
+  assert.equal(res.currentStreak, 1);
+  assert.equal(res.longestStreak, 1);
+});
+
+test('calculateStreaks handles consecutive UTC days', () => {
+  const refDate = new Date('2026-11-30T12:00:00.000Z');
+  const res = calculateStreaks(
+    ['2026-11-27', '2026-11-28', '2026-11-29', '2026-11-30'],
+    refDate
+  );
+  assert.equal(res.currentStreak, 4);
+  assert.equal(res.longestStreak, 4);
+});
+
+test('calculateStreaks maintains active streak when yesterday completed and today pending', () => {
+  const refDate = new Date('2026-11-30T12:00:00.000Z');
+  // Player completed yesterday (29th) but hasn't played today (30th) yet
+  const res = calculateStreaks(['2026-11-28', '2026-11-29'], refDate);
+  assert.equal(res.currentStreak, 2, 'Streak must stay active pending today solve');
+  assert.equal(res.longestStreak, 2);
+});
+
+test('calculateStreaks breaks streak when a day is missed', () => {
+  const refDate = new Date('2026-11-30T12:00:00.000Z');
+  // Player completed 27th, 28th, MISSED 29th, completed today 30th
+  const res = calculateStreaks(['2026-11-27', '2026-11-28', '2026-11-30'], refDate);
+  assert.equal(res.currentStreak, 1, 'Current streak resets to 1 after missing a day');
+  assert.equal(res.longestStreak, 2, 'Longest streak preserves historical best');
+});
+
+test('calculateStreaks handles UTC midnight boundaries', () => {
+  const eveningBeforeMidnight = new Date('2026-11-30T23:59:59.999Z');
+  const morningAfterMidnight = new Date('2026-12-01T00:00:00.001Z');
+
+  const history = ['2026-11-29', '2026-11-30'];
+
+  // Right before midnight on Nov 30: today is Nov 30 (streak = 2)
+  const eveningRes = calculateStreaks(history, eveningBeforeMidnight);
+  assert.equal(eveningRes.currentStreak, 2);
+
+  // Right after midnight on Dec 1: today is Dec 1; Nov 30 is yesterday (streak = 2 pending Dec 1 solve)
+  const morningRes = calculateStreaks(history, morningAfterMidnight);
+  assert.equal(morningRes.currentStreak, 2);
+});
+
+test('calculateStreaks ignores duplicate dates and unsorted order', () => {
+  const refDate = new Date('2026-11-30T12:00:00.000Z');
+  const unsortedDuplicates = [
+    '2026-11-30',
+    '2026-11-29',
+    '2026-11-30',
+    '2026-11-28',
+    '2026-11-29',
+  ];
+  const res = calculateStreaks(unsortedDuplicates, refDate);
+  assert.equal(res.currentStreak, 3);
+  assert.equal(res.longestStreak, 3);
+});
+
+test('personal stats counts unique daily completions and ignores replays', () => {
+  const refDate = new Date('2026-11-30T12:00:00.000Z');
+
+  // Clear in-memory stats
+  const initial = loadPersonalStats(refDate);
+  initial.totalCompleted = 0;
+  initial.totalRepairsContributed = 0;
+  initial.totalReceiversRestored = 0;
+  initial.totalMovesUsed = 0;
+  initial.bestMoves = null;
+  initial.averageMoves = null;
+  initial.completionHistory = {};
+
+  // First unique solve
+  const record1 = {
+    dateKey: '2026-11-30',
+    puzzleId: 'sector-084',
+    completed: true,
+    movesUsed: 12,
+    completedAt: '2026-11-30T12:00:00.000Z',
+  };
+  const stats1 = recordPersonalCompletion(record1, refDate);
+
+  assert.equal(stats1.totalCompleted, 1);
+  assert.equal(stats1.totalRepairsContributed, 1);
+  assert.equal(stats1.bestMoves, 12);
+  assert.equal(stats1.currentStreak, 1);
+
+  // Replay of same day with worse moves -> no changes
+  const replayWorse = {
+    ...record1,
+    movesUsed: 18,
+  };
+  const statsReplay1 = recordPersonalCompletion(replayWorse, refDate);
+  assert.equal(statsReplay1.totalCompleted, 1, 'Replay must not increment total completed');
+  assert.equal(statsReplay1.totalRepairsContributed, 1);
+  assert.equal(statsReplay1.bestMoves, 12, 'Worse moves must not overwrite best moves');
+
+  // Replay of same day with optimized moves -> updates best moves, does not increment completed count!
+  const replayBetter = {
+    ...record1,
+    movesUsed: 8,
+  };
+  const statsReplay2 = recordPersonalCompletion(replayBetter, refDate);
+  assert.equal(statsReplay2.totalCompleted, 1, 'Optimized replay must not increment total completed');
+  assert.equal(statsReplay2.bestMoves, 8, 'Optimized moves must update best moves');
+  assert.equal(statsReplay2.totalMovesUsed, 8);
+  assert.equal(statsReplay2.averageMoves, 8);
+});
+
+test('calculateMilestone correctly triggers celebration tiers above zero', () => {
+  // Tier 0 (0% repairs) -> not eligible
+  const m0 = calculateMilestone(0, 100);
+  assert.equal(m0.tier, 0);
+
+  // Tier 1 (25% repairs) -> eligible
+  const m1 = calculateMilestone(25, 100);
+  assert.equal(m1.tier, 1);
+  assert.equal(m1.label, 'Signal Stabilizing');
+
+  // Tier 4 (100% repairs) -> eligible
+  const m4 = calculateMilestone(100, 100);
+  assert.equal(m4.tier, 4);
+  assert.equal(m4.isRestored, true);
 });

@@ -9,6 +9,11 @@ import { GameHUD } from './GameHUD';
 import { initializePuzzle } from './puzzleData';
 import { useCommunityRestoration } from './communityService';
 import { CommunityRestorationMeter } from './CommunityRestorationMeter';
+import { loadPersonalStats, recordPersonalCompletion } from './statsStorage';
+import { RepairResultCard } from './RepairResultCard';
+import { PersonalStatsModal } from './PersonalStatsModal';
+import { MilestoneCelebration } from './MilestoneCelebration';
+import { calculateMilestone } from '../../shared/community';
 
 interface GameState {
   tiles: TileData[];
@@ -22,6 +27,9 @@ export const PatchworkGame = () => {
   const dailyPuzzle = useMemo(() => getDailyPuzzle(), []);
   const dateKey = useMemo(() => getUtcDateKey(), []);
   const cycleNumber = useMemo(() => getCycleNumber(), []);
+
+  const [personalStats, setPersonalStats] = useState(() => loadPersonalStats());
+  const [showStatsModal, setShowStatsModal] = useState(false);
 
   const {
     status: communityStatus,
@@ -82,14 +90,18 @@ export const PatchworkGame = () => {
         if (nextSim.isAllPowered) {
           nextStatus = 'won';
           completedToday = true;
-          // Persist daily completion record
-          saveDailyCompletion({
+          const record = {
             dateKey,
             puzzleId: dailyPuzzle.id,
             completed: true,
             movesUsed: nextMovesUsed,
             completedAt: new Date().toISOString(),
-          });
+          };
+          // Persist daily completion record
+          saveDailyCompletion(record);
+          // Update personal statistics & deterministic streaks
+          const updatedStats = recordPersonalCompletion(record);
+          setPersonalStats(updatedStats);
           // Dispatch community restoration contribution
           void submitContribution(nextMovesUsed, dailyPuzzle.id);
         } else if (nextMovesUsed >= dailyPuzzle.moveLimit) {
@@ -141,6 +153,7 @@ export const PatchworkGame = () => {
           username={context.username}
           communityRepairs={communityStatus?.totalRepairs}
           communityGoal={communityStatus?.goal}
+          currentStreak={personalStats.currentStreak}
         />
 
         {/* 5x5 Circuit Grid Board */}
@@ -175,18 +188,32 @@ export const PatchworkGame = () => {
               All {simulation.totalReceivers} sector receivers are fully powered. Daily challenge completed for {dateKey}.
             </p>
 
-            <div className="my-4 grid grid-cols-2 gap-2 rounded-lg border border-slate-800 bg-slate-950/80 p-3 font-mono text-xs">
-              <div>
-                <span className="block text-[10px] text-slate-400">MOVES USED</span>
-                <span className="text-lg font-bold text-white">{movesUsed}</span>
-              </div>
-              <div>
-                <span className="block text-[10px] text-slate-400">RECEIVERS</span>
-                <span className="text-lg font-bold text-cyan-400">
-                  {simulation.poweredReceivers} / {simulation.totalReceivers}
-                </span>
-              </div>
+            {/* Diagnostic Report Card with Share, Copy, and Efficiency */}
+            <div className="my-3">
+              <RepairResultCard
+                sector={dailyPuzzle.sector}
+                dateKey={dateKey}
+                difficulty={dailyPuzzle.difficulty}
+                movesUsed={movesUsed}
+                moveLimit={dailyPuzzle.moveLimit}
+                solutionMoves={dailyPuzzle.solutionMoves}
+                poweredReceivers={simulation.poweredReceivers}
+                totalReceivers={simulation.totalReceivers}
+                currentStreak={personalStats.currentStreak}
+                onOpenStats={() => setShowStatsModal(true)}
+              />
             </div>
+
+            {/* Community Milestone Celebration Banner */}
+            {communityStatus && !communityLoading && !communityError && (
+              <div className="my-2">
+                <MilestoneCelebration
+                  milestone={calculateMilestone(communityStatus.totalRepairs, communityStatus.goal)}
+                  dateKey={dateKey}
+                  uniqueContributors={communityStatus.uniqueContributors}
+                />
+              </div>
+            )}
 
             {/* Community Contribution Feedback & Meter */}
             <div className="my-3 rounded-lg border border-cyan-800/50 bg-slate-950/90 p-3 text-left font-mono">
@@ -278,6 +305,15 @@ export const PatchworkGame = () => {
             </button>
           </div>
         </div>
+      )}
+
+      {/* Operator Personal Statistics Modal */}
+      {showStatsModal && (
+        <PersonalStatsModal
+          stats={personalStats}
+          username={context.username}
+          onClose={() => setShowStatsModal(false)}
+        />
       )}
     </div>
   );

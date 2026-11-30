@@ -1,17 +1,24 @@
 import './index.css';
 
 import { context, requestExpandedMode } from '@devvit/web/client';
-import { StrictMode } from 'react';
+import { StrictMode, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { getCycleNumber, getDailyPuzzle, getUtcDateKey } from './game/dailyEngine';
 import { useCommunityRestoration } from './game/communityService';
 import { CommunityRestorationMeter } from './game/CommunityRestorationMeter';
+import { loadPersonalStats } from './game/statsStorage';
+import { PersonalStatsModal } from './game/PersonalStatsModal';
+import { MilestoneCelebration } from './game/MilestoneCelebration';
+import { calculateMilestone } from '../shared/community';
 
 export const Splash = () => {
   const username = context.username;
   const dailyPuzzle = getDailyPuzzle();
   const cycleNumber = getCycleNumber();
   const dateKey = getUtcDateKey();
+
+  const [showStatsModal, setShowStatsModal] = useState(false);
+  const stats = useMemo(() => loadPersonalStats(), []);
 
   const { status, loading, error, refresh } = useCommunityRestoration(dateKey);
 
@@ -80,9 +87,29 @@ export const Splash = () => {
 
         {/* 2. MAIN HERO */}
         <section className="w-full text-center flex flex-col items-center">
-          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-800/80 border border-slate-700/60 text-[10px] font-mono tracking-wider text-slate-400 mb-1.5">
-            <span>OPERATOR:</span>
-            <span className="text-cyan-300 font-semibold">{username ?? 'UNREGISTERED_TECH'}</span>
+          <div className="flex items-center gap-2 mb-1.5 flex-wrap justify-center font-mono">
+            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-800/80 border border-slate-700/60 text-[10px] tracking-wider text-slate-400">
+              <span>OPERATOR:</span>
+              <span className="text-cyan-300 font-semibold">{username ?? 'UNREGISTERED_TECH'}</span>
+            </div>
+
+            {/* Streak Indicator Pill */}
+            {stats.currentStreak > 0 && (
+              <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-orange-950/70 border border-orange-500/40 text-[10px] text-orange-300">
+                <span>⚡</span>
+                <span className="font-bold">{stats.currentStreak} DAY STREAK</span>
+              </div>
+            )}
+
+            {/* View Stats Button */}
+            <button
+              type="button"
+              onClick={() => setShowStatsModal(true)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-800/50 hover:border-cyan-400/80 text-[10px] text-cyan-300 hover:text-white transition-colors cursor-pointer"
+              title="View your personal repair record and telemetry"
+            >
+              <span>📊 STATS</span>
+            </button>
           </div>
 
           <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white text-glow-cyan">
@@ -256,7 +283,15 @@ export const Splash = () => {
         </section>
 
         {/* 4. COMMUNITY RESTORATION SECTION */}
-        <section className="w-full">
+        <section className="w-full flex flex-col gap-2">
+          {status && !loading && !error && (
+            <MilestoneCelebration
+              milestone={calculateMilestone(status.totalRepairs, status.goal)}
+              dateKey={dateKey}
+              uniqueContributors={status.uniqueContributors}
+            />
+          )}
+
           <CommunityRestorationMeter
             totalRepairs={status?.totalRepairs}
             goal={status?.goal}
@@ -305,6 +340,15 @@ export const Splash = () => {
         </footer>
 
       </div>
+
+      {/* Operator Personal Statistics Modal */}
+      {showStatsModal && (
+        <PersonalStatsModal
+          stats={stats}
+          username={username}
+          onClose={() => setShowStatsModal(false)}
+        />
+      )}
     </div>
   );
 };
