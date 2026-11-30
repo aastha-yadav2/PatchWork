@@ -1,9 +1,12 @@
-import { getUtcDateKey } from '../../shared/community';
+import {
+  CURATED_PUZZLE_METADATA,
+  getUtcDateKey,
+} from '../../shared/community';
 import type { DailyCompletionRecord } from './circuitTypes';
 import { getDailyCompletion } from './completionStorage';
 
 export interface PersonalStats {
-  version: 1;
+  version: 2;
   totalCompleted: number;
   totalRepairsContributed: number;
   currentStreak: number;
@@ -16,10 +19,18 @@ export interface PersonalStats {
   completionHistory: Record<string, DailyCompletionRecord>;
 }
 
-const STATS_STORAGE_KEY = 'patchwork_stats_v1';
+const STATS_STORAGE_KEY_V2 = 'patchwork_stats_v2';
+const STATS_STORAGE_KEY_V1 = 'patchwork_stats_v1';
 
 // In-memory fallback for test environments or private browsing
 let memoryStats: PersonalStats | null = null;
+
+/**
+ * Resets memory stats (used for unit test isolation)
+ */
+export function resetMemoryStats(): void {
+  memoryStats = null;
+}
 
 function isLocalStorageAvailable(): boolean {
   try {
@@ -37,9 +48,33 @@ function isLocalStorageAvailable(): boolean {
  * Parses YYYY-MM-DD into a UTC timestamp at midnight.
  */
 export function parseUtcDateKey(dateKey: string): number {
+  if (typeof dateKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+    return NaN;
+  }
   const [year, month, day] = dateKey.split('-').map(Number);
   if (!year || !month || !day) return NaN;
   return Date.UTC(year, month - 1, day);
+}
+
+/**
+ * Returns the verified receiver count for a completion record,
+ * falling back to curated puzzle metadata or default 3 if unknown.
+ */
+export function getReceiversForRecord(record: DailyCompletionRecord): number {
+  if (
+    record.receiversRestored !== undefined &&
+    typeof record.receiversRestored === 'number' &&
+    record.receiversRestored > 0
+  ) {
+    return record.receiversRestored;
+  }
+
+  const puzzleMeta = CURATED_PUZZLE_METADATA.find((p) => p.id === record.puzzleId);
+  if (puzzleMeta && puzzleMeta.receiverCount > 0) {
+    return puzzleMeta.receiverCount;
+  }
+
+  return 3;
 }
 
 /**
@@ -49,13 +84,13 @@ export function calculateStreaks(
   completedDateKeys: string[],
   refDate: Date = new Date()
 ): { currentStreak: number; longestStreak: number } {
-  if (completedDateKeys.length === 0) {
+  if (!Array.isArray(completedDateKeys) || completedDateKeys.length === 0) {
     return { currentStreak: 0, longestStreak: 0 };
   }
 
   // Deduplicate and filter valid dates
   const uniqueKeys = Array.from(
-    new Set(completedDateKeys.filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k)))
+    new Set(completedDateKeys.filter((k) => typeof k === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(k)))
   );
 
   if (uniqueKeys.length === 0) {
@@ -131,11 +166,59 @@ export function calculateStreaks(
 }
 
 /**
+ * Recomputes all aggregate statistics dynamically from the completion history.
+ * Ensures totalCompleted, receivers, best moves, and average moves cannot drift.
+ */
+export function recomputeStatsAggregates(
+  stats: PersonalStats,
+  refDate: Date = new Date()
+): void {
+  const records = Object.values(stats.completionHistory);
+  stats.totalCompleted = records.length;
+
+  // Calculate receivers accurately per puzzle definition
+  stats.totalReceiversRestored = records.reduce(
+    (sum, r) => sum + getReceiversForRecord(r),
+    0
+  );
+
+  // Calculate confirmed community contributions (only genuine successful server submissions)
+  stats.totalRepairsContributed = records.filter(
+    (r) => r.communityContributed === true
+  ).length;
+
+  if (records.length > 0) {
+    const movesList = records.map((r) => r.movesUsed);
+    stats.bestMoves = Math.min(...movesList);
+    stats.totalMovesUsed = movesList.reduce((sum, m) => sum + m, 0);
+    stats.averageMoves =
+      Math.round((stats.totalMovesUsed / stats.totalCompleted) * 10) / 10;
+
+    // Latest completion date
+    const sortedDates = Object.keys(stats.completionHistory).sort();
+    stats.lastCompletedDate = sortedDates[sortedDates.length - 1] ?? null;
+  } else {
+    stats.bestMoves = null;
+    stats.totalMovesUsed = 0;
+    stats.averageMoves = null;
+    stats.lastCompletedDate = null;
+  }
+
+  // Recalculate streaks
+  const { currentStreak, longestStreak } = calculateStreaks(
+    Object.keys(stats.completionHistory),
+    refDate
+  );
+  stats.currentStreak = currentStreak;
+  stats.longestStreak = Math.max(stats.longestStreak, longestStreak);
+}
+
+/**
  * Initializes empty personal statistics.
  */
-function createDefaultStats(): PersonalStats {
+export function createDefaultStats(): PersonalStats {
   return {
-    version: 1,
+    version: 2,
     totalCompleted: 0,
     totalRepairsContributed: 0,
     currentStreak: 0,
@@ -150,22 +233,88 @@ function createDefaultStats(): PersonalStats {
 }
 
 /**
- * Loads personal stats with automatic migration from existing completion storage.
+ * Migrates v1 or unversioned statistics to v2 schema with accurate receivers and contribution flags.
+ */
+export function migrateStats(raw: unknown, refDate: Date = new Date()): PersonalStats {
+  if (!raw || typeof raw !== 'object') {
+    return createDefaultStats();
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const stats = createDefaultStats();
+
+  if (obj.completionHistory && typeof obj.completionHistory === 'object') {
+    const rawHistory = obj.completionHistory as Record<string, unknown>;
+    for (const [key, value] of Object.entries(rawHistory)) {
+      if (value && typeof value === 'object') {
+        const r = value as Partial<DailyCompletionRecord>;
+        if (typeof r.dateKey === 'string' && typeof r.movesUsed === 'number') {
+          const validRecord: DailyCompletionRecord = {
+            dateKey: r.dateKey,
+            puzzleId: typeof r.puzzleId === 'string' ? r.puzzleId : `puzzle-${r.dateKey}`,
+            completed: Boolean(r.completed),
+            movesUsed: r.movesUsed,
+            completedAt: typeof r.completedAt === 'string' ? r.completedAt : new Date().toISOString(),
+            receiversRestored:
+              typeof r.receiversRestored === 'number'
+                ? r.receiversRestored
+                : undefined,
+            communityContributed: Boolean(r.communityContributed),
+          };
+          validRecord.receiversRestored = getReceiversForRecord(validRecord);
+          stats.completionHistory[key] = validRecord;
+        }
+      }
+    }
+  }
+
+  // If historical totalRepairsContributed was present in v1, retain it as confirmed flags
+  if (
+    typeof obj.totalRepairsContributed === 'number' &&
+    obj.totalRepairsContributed > 0 &&
+    stats.totalRepairsContributed === 0
+  ) {
+    const records = Object.values(stats.completionHistory);
+    const limit = Math.min(obj.totalRepairsContributed, records.length);
+    for (let i = 0; i < limit; i++) {
+      if (records[i]) {
+        records[i]!.communityContributed = true;
+      }
+    }
+  }
+
+  recomputeStatsAggregates(stats, refDate);
+  return stats;
+}
+
+/**
+ * Loads personal stats with automatic migration from v1 storage and completion storage.
  */
 export function loadPersonalStats(refDate: Date = new Date()): PersonalStats {
   let stats: PersonalStats | null = null;
 
   if (isLocalStorageAvailable()) {
     try {
-      const raw = window.localStorage.getItem(STATS_STORAGE_KEY);
-      if (raw) {
-        stats = JSON.parse(raw) as PersonalStats;
+      // 1. Check v2 storage
+      const rawV2 = window.localStorage.getItem(STATS_STORAGE_KEY_V2);
+      if (rawV2) {
+        const parsed = JSON.parse(rawV2);
+        stats = migrateStats(parsed, refDate);
+      } else {
+        // 2. Check v1 storage
+        const rawV1 = window.localStorage.getItem(STATS_STORAGE_KEY_V1);
+        if (rawV1) {
+          const parsedV1 = JSON.parse(rawV1);
+          stats = migrateStats(parsedV1, refDate);
+          savePersonalStats(stats);
+        }
       }
     } catch {
-      // fallback
+      // Handle corrupted storage safely
+      stats = createDefaultStats();
     }
   } else {
-    stats = memoryStats;
+    stats = memoryStats ? migrateStats(memoryStats, refDate) : createDefaultStats();
   }
 
   if (!stats) {
@@ -178,33 +327,34 @@ export function loadPersonalStats(refDate: Date = new Date()): PersonalStats {
   if (todayRecord && todayRecord.completed && !stats.completionHistory[todayKey]) {
     stats = recordPersonalCompletion(todayRecord, refDate);
   } else {
-    // Re-verify streaks dynamically against refDate to handle midnight rollovers
-    const completedDates = Object.keys(stats.completionHistory);
-    const { currentStreak, longestStreak } = calculateStreaks(completedDates, refDate);
-    stats.currentStreak = currentStreak;
-    stats.longestStreak = Math.max(stats.longestStreak, longestStreak);
+    recomputeStatsAggregates(stats, refDate);
   }
 
   return stats;
 }
 
 /**
- * Saves personal stats to storage.
+ * Saves personal stats to v2 storage.
  */
 export function savePersonalStats(stats: PersonalStats): void {
   memoryStats = stats;
   if (isLocalStorageAvailable()) {
     try {
-      window.localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify(stats));
+      window.localStorage.setItem(STATS_STORAGE_KEY_V2, JSON.stringify(stats));
     } catch {
-      // quota limit
+      // storage quota limit
     }
   }
 }
 
 /**
  * Records a puzzle victory in personal stats.
- * Guarantees that replays of the same date do NOT duplicate completion counts or streaks.
+ * Guarantees that:
+ * 1. Replays of the same date do NOT duplicate completion counts or streaks.
+ * 2. Better moves replace the existing daily record.
+ * 3. Worse replays never degrade the daily record.
+ * 4. Receivers restored matches the actual puzzle receiver count.
+ * 5. Community contributions are NOT incremented here (only confirmed server responses do so).
  */
 export function recordPersonalCompletion(
   record: DailyCompletionRecord,
@@ -212,43 +362,52 @@ export function recordPersonalCompletion(
 ): PersonalStats {
   const stats = loadPersonalStats(refDate);
   const existing = stats.completionHistory[record.dateKey];
+  const actualReceivers = getReceiversForRecord(record);
 
   if (existing) {
     // Replay / Move Optimization attempt:
-    // Only update bestMoves and totalMovesUsed if improved; do NOT increment completion count!
+    // Only update if moves are strictly better than existing
     if (record.movesUsed < existing.movesUsed) {
-      stats.totalMovesUsed += record.movesUsed - existing.movesUsed;
-      stats.completionHistory[record.dateKey] = record;
-      if (stats.bestMoves === null || record.movesUsed < stats.bestMoves) {
-        stats.bestMoves = record.movesUsed;
-      }
-      if (stats.totalCompleted > 0) {
-        stats.averageMoves = Math.round((stats.totalMovesUsed / stats.totalCompleted) * 10) / 10;
-      }
-      savePersonalStats(stats);
+      existing.movesUsed = record.movesUsed;
+      existing.completedAt = record.completedAt;
     }
+    // Ensure receiversRestored is set accurately
+    if (!existing.receiversRestored) {
+      existing.receiversRestored = actualReceivers;
+    }
+    recomputeStatsAggregates(stats, refDate);
+    savePersonalStats(stats);
     return stats;
   }
 
   // First unique completion for this date:
-  stats.completionHistory[record.dateKey] = record;
-  stats.totalCompleted += 1;
-  stats.totalRepairsContributed += 1;
-  stats.totalReceiversRestored += 3;
-  stats.totalMovesUsed += record.movesUsed;
-  stats.averageMoves = Math.round((stats.totalMovesUsed / stats.totalCompleted) * 10) / 10;
-  stats.lastCompletedDate = record.dateKey;
+  stats.completionHistory[record.dateKey] = {
+    ...record,
+    receiversRestored: actualReceivers,
+    communityContributed: Boolean(record.communityContributed),
+  };
 
-  if (stats.bestMoves === null || record.movesUsed < stats.bestMoves) {
-    stats.bestMoves = record.movesUsed;
+  recomputeStatsAggregates(stats, refDate);
+  savePersonalStats(stats);
+  return stats;
+}
+
+/**
+ * Confirms a successful community restoration contribution for a specific dateKey.
+ * Only increments totalRepairsContributed when Redis explicitly acknowledges a genuine new contribution.
+ */
+export function recordConfirmedCommunityContribution(
+  dateKey: string,
+  refDate: Date = new Date()
+): PersonalStats {
+  const stats = loadPersonalStats(refDate);
+  const record = stats.completionHistory[dateKey];
+
+  if (record && !record.communityContributed) {
+    record.communityContributed = true;
+    recomputeStatsAggregates(stats, refDate);
+    savePersonalStats(stats);
   }
 
-  // Recalculate streaks deterministically
-  const completedDates = Object.keys(stats.completionHistory);
-  const { currentStreak, longestStreak } = calculateStreaks(completedDates, refDate);
-  stats.currentStreak = currentStreak;
-  stats.longestStreak = Math.max(stats.longestStreak, longestStreak);
-
-  savePersonalStats(stats);
   return stats;
 }

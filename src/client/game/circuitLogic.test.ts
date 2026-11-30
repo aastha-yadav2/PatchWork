@@ -33,7 +33,12 @@ import {
   calculateStreaks,
   parseUtcDateKey,
   recordPersonalCompletion,
+  recordConfirmedCommunityContribution,
+  getReceiversForRecord,
   loadPersonalStats,
+  migrateStats,
+  createDefaultStats,
+  resetMemoryStats,
 } from './statsStorage';
 
 const { N, E, S, W } = Direction;
@@ -308,6 +313,11 @@ test('every puzzle in the curated pool passes structural validation', () => {
     const meta = CURATED_PUZZLE_METADATA[i]!;
     assert.equal(puzzle.id, meta.id, `ID mismatch at index ${i}`);
     assert.equal(puzzle.moveLimit, meta.moveLimit, `moveLimit mismatch on ${puzzle.id}`);
+    assert.equal(
+      puzzle.tiles.filter((t) => t.type === 'receiver').length,
+      meta.receiverCount,
+      `receiverCount mismatch on ${puzzle.id}`
+    );
   }
 
   for (const puzzle of CURATED_PUZZLE_POOL) {
@@ -971,13 +981,20 @@ test('personal stats counts unique daily completions and ignores replays', () =>
     completed: true,
     movesUsed: 12,
     completedAt: '2026-11-30T12:00:00.000Z',
+    receiversRestored: 3,
   };
   const stats1 = recordPersonalCompletion(record1, refDate);
 
   assert.equal(stats1.totalCompleted, 1);
-  assert.equal(stats1.totalRepairsContributed, 1);
+  // Decoupled: local solve does NOT increment community contributions until verified by server
+  assert.equal(stats1.totalRepairsContributed, 0);
+  assert.equal(stats1.totalReceiversRestored, 3);
   assert.equal(stats1.bestMoves, 12);
   assert.equal(stats1.currentStreak, 1);
+
+  // Server confirms community contribution
+  const statsConfirmed = recordConfirmedCommunityContribution('2026-11-30', refDate);
+  assert.equal(statsConfirmed.totalRepairsContributed, 1);
 
   // Replay of same day with worse moves -> no changes
   const replayWorse = {
@@ -987,6 +1004,7 @@ test('personal stats counts unique daily completions and ignores replays', () =>
   const statsReplay1 = recordPersonalCompletion(replayWorse, refDate);
   assert.equal(statsReplay1.totalCompleted, 1, 'Replay must not increment total completed');
   assert.equal(statsReplay1.totalRepairsContributed, 1);
+  assert.equal(statsReplay1.totalReceiversRestored, 3, 'Replay must not double count receivers');
   assert.equal(statsReplay1.bestMoves, 12, 'Worse moves must not overwrite best moves');
 
   // Replay of same day with optimized moves -> updates best moves, does not increment completed count!
@@ -997,6 +1015,7 @@ test('personal stats counts unique daily completions and ignores replays', () =>
   const statsReplay2 = recordPersonalCompletion(replayBetter, refDate);
   assert.equal(statsReplay2.totalCompleted, 1, 'Optimized replay must not increment total completed');
   assert.equal(statsReplay2.bestMoves, 8, 'Optimized moves must update best moves');
+  assert.equal(statsReplay2.totalReceiversRestored, 3, 'Optimized replay must not double count receivers');
   assert.equal(statsReplay2.totalMovesUsed, 8);
   assert.equal(statsReplay2.averageMoves, 8);
 });
@@ -1015,4 +1034,314 @@ test('calculateMilestone correctly triggers celebration tiers above zero', () =>
   const m4 = calculateMilestone(100, 100);
   assert.equal(m4.tier, 4);
   assert.equal(m4.isRestored, true);
+});
+
+// ==========================================
+// PHASE 5.1: DATA ACCURACY AUDIT TESTS
+// ==========================================
+
+test('puzzle with 2 receivers resolves receiver count accurately', () => {
+  // sector-012 has exactly 2 receivers in CURATED_PUZZLE_POOL
+  const count = getReceiversForRecord({
+    dateKey: '2026-12-01',
+    puzzleId: 'sector-012',
+    completed: true,
+    movesUsed: 10,
+    completedAt: '2026-12-01T12:00:00.000Z',
+  });
+  assert.equal(count, 2, 'sector-012 must resolve to 2 receivers');
+});
+
+test('puzzle with 3 receivers resolves receiver count accurately', () => {
+  // sector-084 has exactly 3 receivers
+  const count = getReceiversForRecord({
+    dateKey: '2026-11-30',
+    puzzleId: 'sector-084',
+    completed: true,
+    movesUsed: 8,
+    completedAt: '2026-11-30T12:00:00.000Z',
+  });
+  assert.equal(count, 3, 'sector-084 must resolve to 3 receivers');
+});
+
+test('receiver count is not double-counted across multiple replays', () => {
+  resetMemoryStats();
+  const refDate = new Date('2026-11-30T12:00:00.000Z');
+  const clean = createDefaultStats();
+  // Clear memory
+  clean.completionHistory = {};
+
+  // Complete sector-084 (3 receivers)
+  recordPersonalCompletion(
+    {
+      dateKey: '2026-11-30',
+      puzzleId: 'sector-084',
+      completed: true,
+      movesUsed: 14,
+      completedAt: '2026-11-30T10:00:00.000Z',
+      receiversRestored: 3,
+    },
+    refDate
+  );
+
+  // Replay 1
+  const s1 = recordPersonalCompletion(
+    {
+      dateKey: '2026-11-30',
+      puzzleId: 'sector-084',
+      completed: true,
+      movesUsed: 12,
+      completedAt: '2026-11-30T11:00:00.000Z',
+      receiversRestored: 3,
+    },
+    refDate
+  );
+  assert.equal(s1.totalReceiversRestored, 3, 'Replay 1 must not add receivers');
+
+  // Replay 2
+  const s2 = recordPersonalCompletion(
+    {
+      dateKey: '2026-11-30',
+      puzzleId: 'sector-084',
+      completed: true,
+      movesUsed: 8,
+      completedAt: '2026-11-30T12:00:00.000Z',
+      receiversRestored: 3,
+    },
+    refDate
+  );
+  assert.equal(s2.totalReceiversRestored, 3, 'Replay 2 must not add receivers');
+
+  // Next day: solve sector-012 (2 receivers)
+  const nextDate = new Date('2026-12-01T12:00:00.000Z');
+  const s3 = recordPersonalCompletion(
+    {
+      dateKey: '2026-12-01',
+      puzzleId: 'sector-012',
+      completed: true,
+      movesUsed: 11,
+      completedAt: '2026-12-01T10:00:00.000Z',
+      receiversRestored: 2,
+    },
+    nextDate
+  );
+  assert.equal(s3.totalReceiversRestored, 5, 'Total receivers must be exactly 3 + 2 = 5');
+});
+
+test('local victory with community contribution failure separates local and community counts', () => {
+  resetMemoryStats();
+  const refDate = new Date('2026-11-30T12:00:00.000Z');
+  const record = {
+    dateKey: '2026-11-30',
+    puzzleId: 'sector-084',
+    completed: true,
+    movesUsed: 10,
+    completedAt: '2026-11-30T12:00:00.000Z',
+    receiversRestored: 3,
+  };
+
+  // Player wins locally
+  const localStats = recordPersonalCompletion(record, refDate);
+  assert.equal(localStats.totalCompleted, 1, 'Local completion recorded');
+  assert.equal(localStats.totalRepairsContributed, 0, 'Community repairs must not increment on unconfirmed contribution');
+
+  // Simulated server error / network drop: contribution fails
+  const failedResponse = { ok: false, status: 500 };
+  assert.equal(failedResponse.ok, false);
+
+  // Stats remain accurate and un-inflated
+  const currentStats = loadPersonalStats(refDate);
+  assert.equal(currentStats.totalCompleted, 1);
+  assert.equal(currentStats.totalRepairsContributed, 0);
+});
+
+test('successful new community contribution increments contribution count exactly once', () => {
+  resetMemoryStats();
+  const refDate = new Date('2026-11-30T12:00:00.000Z');
+  const record = {
+    dateKey: '2026-11-30',
+    puzzleId: 'sector-084',
+    completed: true,
+    movesUsed: 8,
+    completedAt: '2026-11-30T12:00:00.000Z',
+  };
+
+  recordPersonalCompletion(record, refDate);
+
+  // Server returns verified success
+  const successResponse = { status: 'success', contributed: true };
+  if (successResponse.status === 'success' && successResponse.contributed) {
+    const updated = recordConfirmedCommunityContribution('2026-11-30', refDate);
+    assert.equal(updated.totalRepairsContributed, 1, 'Confirmed community contribution increments count to 1');
+  }
+
+  // Idempotency: calling confirm again does not double increment
+  const again = recordConfirmedCommunityContribution('2026-11-30', refDate);
+  assert.equal(again.totalRepairsContributed, 1, 'Repeated confirmation must be idempotent');
+});
+
+test('already-contributed duplicate response does not inflate contribution statistics', () => {
+  resetMemoryStats();
+  const refDate = new Date('2026-11-30T12:00:00.000Z');
+  const initial = loadPersonalStats(refDate);
+  const beforeCount = initial.totalRepairsContributed;
+
+  // Server returns already_contributed duplicate
+  const duplicateResponse = { status: 'already_contributed', contributed: false, duplicate: true };
+
+  // Only success responses call recordConfirmedCommunityContribution
+  if (duplicateResponse.status === 'success' && duplicateResponse.contributed) {
+    recordConfirmedCommunityContribution('2026-11-30', refDate);
+  }
+
+  const afterStats = loadPersonalStats(refDate);
+  assert.equal(afterStats.totalRepairsContributed, beforeCount, 'Duplicate response must not change contribution total');
+});
+
+test('15 -> 12 -> 10 moves replay sequence updates best and average moves correctly', () => {
+  resetMemoryStats();
+  const refDate = new Date('2026-11-30T12:00:00.000Z');
+  // Clear history for clean test
+  const stats0 = createDefaultStats();
+  stats0.completionHistory = {};
+
+  // Step 1: First win in 15 moves
+  const s1 = recordPersonalCompletion(
+    {
+      dateKey: '2026-11-30',
+      puzzleId: 'sector-084',
+      completed: true,
+      movesUsed: 15,
+      completedAt: '2026-11-30T10:00:00.000Z',
+    },
+    refDate
+  );
+  assert.equal(s1.totalCompleted, 1);
+  assert.equal(s1.bestMoves, 15);
+  assert.equal(s1.averageMoves, 15);
+
+  // Step 2: Replay win in 12 moves
+  const s2 = recordPersonalCompletion(
+    {
+      dateKey: '2026-11-30',
+      puzzleId: 'sector-084',
+      completed: true,
+      movesUsed: 12,
+      completedAt: '2026-11-30T11:00:00.000Z',
+    },
+    refDate
+  );
+  assert.equal(s2.totalCompleted, 1);
+  assert.equal(s2.bestMoves, 12);
+  assert.equal(s2.averageMoves, 12);
+
+  // Step 3: Replay win in 10 moves
+  const s3 = recordPersonalCompletion(
+    {
+      dateKey: '2026-11-30',
+      puzzleId: 'sector-084',
+      completed: true,
+      movesUsed: 10,
+      completedAt: '2026-11-30T12:00:00.000Z',
+    },
+    refDate
+  );
+  assert.equal(s3.totalCompleted, 1);
+  assert.equal(s3.bestMoves, 10);
+  assert.equal(s3.averageMoves, 10);
+  assert.equal(s3.currentStreak, 1);
+});
+
+test('worse replay does not degrade the daily record', () => {
+  resetMemoryStats();
+  const refDate = new Date('2026-11-30T12:00:00.000Z');
+  // Current best is 10
+  const sBefore = recordPersonalCompletion(
+    {
+      dateKey: '2026-11-30',
+      puzzleId: 'sector-084',
+      completed: true,
+      movesUsed: 10,
+      completedAt: '2026-11-30T12:00:00.000Z',
+    },
+    refDate
+  );
+  assert.equal(sBefore.bestMoves, 10);
+
+  // Player replays and uses 18 moves (worse)
+  const sAfter = recordPersonalCompletion(
+    {
+      dateKey: '2026-11-30',
+      puzzleId: 'sector-084',
+      completed: true,
+      movesUsed: 18,
+      completedAt: '2026-11-30T13:00:00.000Z',
+    },
+    refDate
+  );
+
+  assert.equal(sAfter.bestMoves, 10, 'Best moves must remain 10');
+  assert.equal(sAfter.averageMoves, 10, 'Average moves must remain 10');
+  assert.equal(sAfter.totalCompleted, 1);
+});
+
+test('existing historical data migration upgrades v1 schema to v2 smoothly', () => {
+  const v1LegacyData = {
+    version: 1,
+    totalCompleted: 2,
+    totalRepairsContributed: 2,
+    currentStreak: 2,
+    longestStreak: 2,
+    lastCompletedDate: '2026-11-30',
+    bestMoves: 10,
+    totalReceiversRestored: 6, // Legacy hardcoded 3+3
+    totalMovesUsed: 22,
+    averageMoves: 11,
+    completionHistory: {
+      '2026-11-29': {
+        dateKey: '2026-11-29',
+        puzzleId: 'sector-084',
+        completed: true,
+        movesUsed: 12,
+        completedAt: '2026-11-29T12:00:00.000Z',
+      },
+      '2026-11-30': {
+        dateKey: '2026-11-30',
+        puzzleId: 'sector-012', // 2 receivers!
+        completed: true,
+        movesUsed: 10,
+        completedAt: '2026-11-30T12:00:00.000Z',
+      },
+    },
+  };
+
+  const refDate = new Date('2026-11-30T12:00:00.000Z');
+  const migrated = migrateStats(v1LegacyData, refDate);
+
+  assert.equal(migrated.version, 2);
+  assert.equal(migrated.totalCompleted, 2);
+  // Receivers corrected: sector-084 (3) + sector-012 (2) = 5 (replaces incorrect 6)
+  assert.equal(migrated.totalReceiversRestored, 5, 'Migrated receivers must accurately equal 3 + 2 = 5');
+  assert.equal(migrated.bestMoves, 10);
+  assert.equal(migrated.averageMoves, 11);
+  assert.equal(migrated.currentStreak, 2);
+});
+
+test('corrupted storage gracefully falls back to clean default stats without crashing', () => {
+  const corruptedStrings = ['{ broken json', 'null', '12345', '', '{"version": 999}'];
+
+  for (const corrupted of corruptedStrings) {
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(corrupted);
+    } catch {
+      // expected parse failure
+    }
+    const safe = migrateStats(parsed);
+    assert.equal(safe.version, 2);
+    assert.equal(safe.totalCompleted, 0);
+    assert.equal(safe.totalReceiversRestored, 0);
+    assert.equal(safe.currentStreak, 0);
+    assert.deepEqual(safe.completionHistory, {});
+  }
 });

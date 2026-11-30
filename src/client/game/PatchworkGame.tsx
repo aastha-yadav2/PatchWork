@@ -9,7 +9,11 @@ import { GameHUD } from './GameHUD';
 import { initializePuzzle } from './puzzleData';
 import { useCommunityRestoration } from './communityService';
 import { CommunityRestorationMeter } from './CommunityRestorationMeter';
-import { loadPersonalStats, recordPersonalCompletion } from './statsStorage';
+import {
+  loadPersonalStats,
+  recordConfirmedCommunityContribution,
+  recordPersonalCompletion,
+} from './statsStorage';
 import { RepairResultCard } from './RepairResultCard';
 import { PersonalStatsModal } from './PersonalStatsModal';
 import { MilestoneCelebration } from './MilestoneCelebration';
@@ -96,14 +100,21 @@ export const PatchworkGame = () => {
             completed: true,
             movesUsed: nextMovesUsed,
             completedAt: new Date().toISOString(),
+            receiversRestored: nextSim.totalReceivers,
+            communityContributed: false,
           };
           // Persist daily completion record
           saveDailyCompletion(record);
           // Update personal statistics & deterministic streaks
           const updatedStats = recordPersonalCompletion(record);
           setPersonalStats(updatedStats);
-          // Dispatch community restoration contribution
-          void submitContribution(nextMovesUsed, dailyPuzzle.id);
+          // Dispatch community restoration contribution and confirm only on verified success
+          void submitContribution(nextMovesUsed, dailyPuzzle.id).then((result) => {
+            if (result && result.status === 'success' && result.contributed) {
+              const confirmedStats = recordConfirmedCommunityContribution(dateKey);
+              setPersonalStats(confirmedStats);
+            }
+          });
         } else if (nextMovesUsed >= dailyPuzzle.moveLimit) {
           nextStatus = 'lost';
         }

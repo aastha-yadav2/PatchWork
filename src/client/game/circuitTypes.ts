@@ -77,4 +77,6 @@ export interface DailyCompletionRecord {
   completed: boolean;
   movesUsed: number;
   completedAt: string;
+  receiversRestored?: number | undefined;
+  communityContributed?: boolean | undefined;
 }

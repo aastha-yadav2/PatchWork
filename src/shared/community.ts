@@ -21,14 +21,15 @@ export interface CuratedPuzzleMeta {
   sector: string;
   difficulty: 'EASY' | 'NORMAL' | 'HARD';
   moveLimit: number;
+  receiverCount: number;
 }
 
 export const CURATED_PUZZLE_METADATA: readonly CuratedPuzzleMeta[] = [
-  { id: 'sector-084', sector: 'SECTOR // 084', difficulty: 'NORMAL', moveLimit: 24 },
-  { id: 'sector-012', sector: 'SECTOR // 012', difficulty: 'EASY', moveLimit: 16 },
-  { id: 'sector-067', sector: 'SECTOR // 067', difficulty: 'EASY', moveLimit: 18 },
-  { id: 'sector-145', sector: 'SECTOR // 145', difficulty: 'NORMAL', moveLimit: 24 },
-  { id: 'sector-219', sector: 'SECTOR // 219', difficulty: 'HARD', moveLimit: 28 },
+  { id: 'sector-084', sector: 'SECTOR // 084', difficulty: 'NORMAL', moveLimit: 24, receiverCount: 3 },
+  { id: 'sector-012', sector: 'SECTOR // 012', difficulty: 'EASY', moveLimit: 16, receiverCount: 2 },
+  { id: 'sector-067', sector: 'SECTOR // 067', difficulty: 'EASY', moveLimit: 18, receiverCount: 3 },
+  { id: 'sector-145', sector: 'SECTOR // 145', difficulty: 'NORMAL', moveLimit: 24, receiverCount: 3 },
+  { id: 'sector-219', sector: 'SECTOR // 219', difficulty: 'HARD', moveLimit: 28, receiverCount: 3 },
 ] as const;
 
 export const ANCHOR_EPOCH_UTC_MS = Date.UTC(2026, 0, 1);
