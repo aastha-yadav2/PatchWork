@@ -17,7 +17,7 @@ export const CircuitBoard = ({
   disabled = false,
 }: CircuitBoardProps) => {
   return (
-    <div className="circuit-board-chassis relative mx-auto aspect-square w-full max-w-[420px] rounded-2xl p-2 backdrop-blur-md sm:p-3">
+    <div className="circuit-board-chassis relative mx-auto aspect-square w-full max-w-[420px] shrink-0 rounded-2xl p-2 sm:p-3">
       {/* Corner Tech Brackets */}
       <div className="pointer-events-none absolute -top-1 -left-1 h-4 w-4 rounded-tl border-t-2 border-l-2 border-[#00e5ff] shadow-[0_0_8px_rgba(0,229,255,0.45)]" />
       <div className="pointer-events-none absolute -top-1 -right-1 h-4 w-4 rounded-tr border-t-2 border-r-2 border-[#00e5ff] shadow-[0_0_8px_rgba(0,229,255,0.45)]" />

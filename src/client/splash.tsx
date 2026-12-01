@@ -12,7 +12,7 @@ import { MilestoneCelebration } from './game/MilestoneCelebration';
 import { calculateMilestone } from '../shared/community';
 
 export const Splash = () => {
-  const username = context.username;
+  const username = context?.username ?? null;
   const dailyPuzzle = getDailyPuzzle();
   const cycleNumber = getCycleNumber();
   const dateKey = getUtcDateKey();

@@ -1,12 +1,15 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { context } from '@devvit/web/client';
 import { CircuitBoard } from './CircuitBoard';
-import { calculateRotatedMask, simulateCircuit } from './circuitLogic';
-import type { GameStatus, TileData } from './circuitTypes';
+import { simulateCircuit } from './circuitLogic';
+import type { PuzzleConfig } from './circuitTypes';
 import { getCycleNumber, getDailyPuzzle, getUtcDateKey } from './dailyEngine';
 import { getDailyCompletion, saveDailyCompletion } from './completionStorage';
 import { GameHUD } from './GameHUD';
-import { initializePuzzle } from './puzzleData';
+import {
+  createInitialLifecycleState,
+  puzzleLifecycleReducer,
+} from './puzzleLifecycle';
 import { useCommunityRestoration } from './communityService';
 import { CommunityRestorationMeter } from './CommunityRestorationMeter';
 import {
@@ -19,18 +22,33 @@ import { PersonalStatsModal } from './PersonalStatsModal';
 import { MilestoneCelebration } from './MilestoneCelebration';
 import { calculateMilestone } from '../../shared/community';
 
-interface GameState {
-  tiles: TileData[];
-  movesUsed: number;
-  gameStatus: GameStatus;
-  isCompletedToday: boolean;
+interface PatchworkGameProps {
+  initialPuzzle?: PuzzleConfig | null | undefined;
 }
 
-export const PatchworkGame = () => {
-  // Deterministic daily puzzle resolved based on UTC date
-  const dailyPuzzle = useMemo(() => getDailyPuzzle(), []);
+function resolveDailyPuzzleSafely(provided?: PuzzleConfig | null): {
+  puzzle: PuzzleConfig | null | undefined;
+  errorMessage: string | null;
+} {
+  if (provided !== undefined) {
+    return { puzzle: provided, errorMessage: null };
+  }
+  try {
+    return { puzzle: getDailyPuzzle(), errorMessage: null };
+  } catch (err) {
+    return {
+      puzzle: null,
+      errorMessage:
+        err instanceof Error ? err.message : 'Unable to load daily sector puzzle.',
+    };
+  }
+}
+
+export const PatchworkGame = ({ initialPuzzle }: PatchworkGameProps = {}) => {
+  // Deterministic daily puzzle metadata locked for this session
   const dateKey = useMemo(() => getUtcDateKey(), []);
   const cycleNumber = useMemo(() => getCycleNumber(), []);
+  const username = context?.username ?? null;
 
   const [personalStats, setPersonalStats] = useState(() => loadPersonalStats());
   const [showStatsModal, setShowStatsModal] = useState(false);
@@ -45,100 +63,130 @@ export const PatchworkGame = () => {
     refresh: refreshCommunity,
   } = useCommunityRestoration(dateKey);
 
-  const [gameState, setGameState] = useState<GameState>(() => {
-    const existingRecord = getDailyCompletion(dateKey);
-    return {
-      tiles: initializePuzzle(dailyPuzzle),
-      movesUsed: 0,
-      gameStatus: 'playing',
-      isCompletedToday: existingRecord?.completed ?? false,
-    };
-  });
+  const [lifecycle, dispatch] = useReducer(
+    puzzleLifecycleReducer,
+    undefined,
+    () => {
+      const existingRecord = getDailyCompletion(dateKey);
+      const { puzzle, errorMessage } = resolveDailyPuzzleSafely(initialPuzzle);
+      return createInitialLifecycleState({
+        puzzle,
+        dateKey,
+        isCompletedToday: existingRecord?.completed ?? false,
+        errorMessage,
+      });
+    }
+  );
 
-  const { tiles, movesUsed, gameStatus, isCompletedToday } = gameState;
+  // Sync if an externally supplied initialPuzzle transitions from unavailable to ready
+  useEffect(() => {
+    if (initialPuzzle === undefined) return;
+    const existingRecord = getDailyCompletion(dateKey);
+    dispatch({
+      type: 'PUZZLE_READY',
+      puzzle: initialPuzzle,
+      dateKey,
+      isCompletedToday: existingRecord?.completed ?? false,
+    });
+  }, [initialPuzzle, dateKey]);
+
+  const {
+    phase,
+    puzzle: activePuzzle,
+    tiles,
+    movesUsed,
+    isCompletedToday,
+    errorMessage,
+    winEventSeq,
+  } = lifecycle;
 
   // Derive live electricity simulation from current tile states
-  const simulation = useMemo(
-    () => simulateCircuit(tiles, dailyPuzzle.gridSize),
-    [tiles, dailyPuzzle.gridSize]
-  );
+  const simulation = useMemo(() => {
+    if (!activePuzzle || tiles.length === 0) {
+      return {
+        poweredTileIds: new Set<string>(),
+        activePorts: new Map<string, number>(),
+        poweredReceivers: 0,
+        totalReceivers: 0,
+        isAllPowered: false,
+        powerSourceId: null,
+      };
+    }
+    return simulateCircuit(tiles, activePuzzle.gridSize);
+  }, [tiles, activePuzzle]);
 
-  // Handle tile rotation with atomic functional state update to prevent race conditions on rapid clicking
-  const handleRotateTile = useCallback(
-    (tileId: string) => {
-      setGameState((prev) => {
-        if (prev.gameStatus !== 'playing') return prev;
+  // Execute victory persistence & community contribution outside reducer (StrictMode-safe)
+  const lastHandledWinSeqRef = useRef(0);
+  useEffect(() => {
+    if (
+      phase !== 'won' ||
+      !activePuzzle ||
+      winEventSeq === 0 ||
+      winEventSeq === lastHandledWinSeqRef.current
+    ) {
+      return;
+    }
+    lastHandledWinSeqRef.current = winEventSeq;
 
-        const tileIndex = prev.tiles.findIndex((t) => t.id === tileId);
-        if (tileIndex === -1) return prev;
+    const record = {
+      dateKey,
+      puzzleId: activePuzzle.id,
+      completed: true,
+      movesUsed,
+      completedAt: new Date().toISOString(),
+      receiversRestored: simulation.totalReceivers,
+      communityContributed: false,
+    };
 
-        const targetTile = prev.tiles[tileIndex];
-        if (!targetTile || !targetTile.isRotatable) return prev;
+    saveDailyCompletion(record);
+    const updatedStats = recordPersonalCompletion(record);
+    setPersonalStats(updatedStats);
 
-        const newRotation = (targetTile.rotation + 90) % 360;
-        const newMask = calculateRotatedMask(targetTile.baseMask, newRotation);
+    void submitContribution(movesUsed, activePuzzle.id).then((result) => {
+      if (result && result.status === 'success' && result.contributed) {
+        const confirmedStats = recordConfirmedCommunityContribution(dateKey);
+        setPersonalStats(confirmedStats);
+      }
+    });
+  }, [
+    phase,
+    activePuzzle,
+    winEventSeq,
+    dateKey,
+    movesUsed,
+    simulation.totalReceivers,
+    submitContribution,
+  ]);
 
-        const nextTiles = [...prev.tiles];
-        nextTiles[tileIndex] = {
-          ...targetTile,
-          rotation: newRotation,
-          currentMask: newMask,
-        };
-
-        const nextMovesUsed = prev.movesUsed + 1;
-        const nextSim = simulateCircuit(nextTiles, dailyPuzzle.gridSize);
-
-        let nextStatus: GameStatus = 'playing';
-        let completedToday = prev.isCompletedToday;
-
-        if (nextSim.isAllPowered) {
-          nextStatus = 'won';
-          completedToday = true;
-          const record = {
-            dateKey,
-            puzzleId: dailyPuzzle.id,
-            completed: true,
-            movesUsed: nextMovesUsed,
-            completedAt: new Date().toISOString(),
-            receiversRestored: nextSim.totalReceivers,
-            communityContributed: false,
-          };
-          // Persist daily completion record
-          saveDailyCompletion(record);
-          // Update personal statistics & deterministic streaks
-          const updatedStats = recordPersonalCompletion(record);
-          setPersonalStats(updatedStats);
-          // Dispatch community restoration contribution and confirm only on verified success
-          void submitContribution(nextMovesUsed, dailyPuzzle.id).then((result) => {
-            if (result && result.status === 'success' && result.contributed) {
-              const confirmedStats = recordConfirmedCommunityContribution(dateKey);
-              setPersonalStats(confirmedStats);
-            }
-          });
-        } else if (nextMovesUsed >= dailyPuzzle.moveLimit) {
-          nextStatus = 'lost';
-        }
-
-        return {
-          tiles: nextTiles,
-          movesUsed: nextMovesUsed,
-          gameStatus: nextStatus,
-          isCompletedToday: completedToday,
-        };
-      });
-    },
-    [dailyPuzzle.gridSize, dailyPuzzle.id, dailyPuzzle.moveLimit, dateKey, submitContribution]
-  );
+  // Handle tile rotation with atomic reducer dispatch
+  const handleRotateTile = useCallback((tileId: string) => {
+    dispatch({ type: 'ROTATE_TILE', tileId });
+  }, []);
 
   // Reset puzzle to initial scrambled layout (retains current daily challenge)
   const handleReset = useCallback(() => {
-    setGameState((prev) => ({
-      tiles: initializePuzzle(dailyPuzzle),
-      movesUsed: 0,
-      gameStatus: 'playing',
-      isCompletedToday: prev.isCompletedToday,
-    }));
-  }, [dailyPuzzle]);
+    dispatch({ type: 'RESET_PUZZLE' });
+  }, []);
+
+  // Retry puzzle initialization if loading failed
+  const handleRetryLoad = useCallback(() => {
+    dispatch({ type: 'RETRY_LOAD', dateKey });
+    const { puzzle, errorMessage: retryError } = resolveDailyPuzzleSafely(initialPuzzle);
+    if (retryError || !puzzle) {
+      dispatch({
+        type: 'PUZZLE_FAILED',
+        errorMessage: retryError ?? 'Unable to load daily sector puzzle.',
+      });
+      return;
+    }
+    const existingRecord = getDailyCompletion(dateKey);
+    dispatch({
+      type: 'PUZZLE_READY',
+      puzzle,
+      dateKey,
+      isCompletedToday: existingRecord?.completed ?? false,
+    });
+  }, [dateKey, initialPuzzle]);
 
   return (
     <div className="relative flex min-h-screen w-full flex-col items-center justify-between overflow-x-hidden bg-grid-pattern p-3 text-slate-100 select-none sm:p-5">
@@ -151,30 +199,65 @@ export const PatchworkGame = () => {
       <div className="relative z-10 my-auto flex w-full max-w-lg flex-col items-center gap-3">
         {/* HUD */}
         <GameHUD
-          sector={dailyPuzzle.sector}
-          difficulty={dailyPuzzle.difficulty}
+          sector={activePuzzle?.sector ?? 'SECTOR // SYNCING'}
+          difficulty={activePuzzle?.difficulty ?? 'NORMAL'}
           dateKey={dateKey}
           cycleNumber={cycleNumber}
           isCompletedToday={isCompletedToday}
           poweredReceivers={simulation.poweredReceivers}
           totalReceivers={simulation.totalReceivers}
           movesUsed={movesUsed}
-          moveLimit={dailyPuzzle.moveLimit}
+          moveLimit={activePuzzle?.moveLimit ?? 0}
           onReset={handleReset}
-          username={context.username}
+          username={username}
           communityRepairs={communityStatus?.totalRepairs}
           communityGoal={communityStatus?.goal}
           currentStreak={personalStats.currentStreak}
         />
 
-        {/* 5x5 Circuit Grid Board */}
-        <CircuitBoard
-          tiles={tiles}
-          poweredTileIds={simulation.poweredTileIds}
-          activePorts={simulation.activePorts}
-          onRotateTile={handleRotateTile}
-          disabled={gameStatus !== 'playing'}
-        />
+        {/* 5x5 Circuit Grid Board / Explicit Loading & Error States */}
+        {phase === 'loading' ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="circuit-board-chassis relative mx-auto flex aspect-square w-full max-w-[420px] shrink-0 flex-col items-center justify-center gap-3 rounded-2xl p-6 text-center"
+          >
+            <div className="h-10 w-10 animate-spin rounded-full border-2 border-cyan-500/30 border-t-[#00e5ff]" />
+            <span className="font-mono text-xs font-bold tracking-widest text-[#00e5ff]">
+              CONNECTING TO SECTOR...
+            </span>
+            <span className="font-mono text-[10px] text-slate-400">
+              INITIALIZING DAILY CIRCUIT MATRIX
+            </span>
+          </div>
+        ) : phase === 'error' || !activePuzzle ? (
+          <div
+            role="alert"
+            className="circuit-board-chassis relative mx-auto flex aspect-square w-full max-w-[420px] shrink-0 flex-col items-center justify-center gap-3 rounded-2xl p-6 text-center"
+          >
+            <span className="font-mono text-xs font-bold tracking-widest text-orange-400">
+              SECTOR LINK FAILED
+            </span>
+            <p className="max-w-xs font-mono text-[11px] leading-relaxed text-slate-300">
+              {errorMessage ?? 'Unable to initialize today’s circuit grid.'}
+            </p>
+            <button
+              type="button"
+              onClick={handleRetryLoad}
+              className="cursor-pointer rounded-lg border border-[#00e5ff]/60 bg-cyan-950/80 px-4 py-2 font-mono text-xs font-bold tracking-wider text-[#00e5ff] transition-colors hover:bg-cyan-900/80"
+            >
+              RETRY CONNECTION
+            </button>
+          </div>
+        ) : (
+          <CircuitBoard
+            tiles={tiles}
+            poweredTileIds={simulation.poweredTileIds}
+            activePorts={simulation.activePorts}
+            onRotateTile={handleRotateTile}
+            disabled={phase !== 'playing'}
+          />
+        )}
 
         {/* Footer info */}
         <div className="flex w-full max-w-[440px] items-center justify-between border-t border-slate-800/60 pt-2 font-mono text-[10px] text-slate-500">
@@ -184,7 +267,7 @@ export const PatchworkGame = () => {
       </div>
 
       {/* VICTORY OVERLAY MODAL */}
-      {gameStatus === 'won' && (
+      {phase === 'won' && activePuzzle && (
         <div
           role="dialog"
           aria-modal="true"
@@ -207,12 +290,12 @@ export const PatchworkGame = () => {
             {/* Diagnostic Report Card with Share, Copy, and Efficiency */}
             <div className="my-3">
               <RepairResultCard
-                sector={dailyPuzzle.sector}
+                sector={activePuzzle.sector}
                 dateKey={dateKey}
-                difficulty={dailyPuzzle.difficulty}
+                difficulty={activePuzzle.difficulty}
                 movesUsed={movesUsed}
-                moveLimit={dailyPuzzle.moveLimit}
-                solutionMoves={dailyPuzzle.solutionMoves}
+                moveLimit={activePuzzle.moveLimit}
+                solutionMoves={activePuzzle.solutionMoves}
                 poweredReceivers={simulation.poweredReceivers}
                 totalReceivers={simulation.totalReceivers}
                 currentStreak={personalStats.currentStreak}
@@ -280,7 +363,7 @@ export const PatchworkGame = () => {
       )}
 
       {/* DEFEAT OVERLAY MODAL */}
-      {gameStatus === 'lost' && (
+      {phase === 'lost' && activePuzzle && (
         <div
           role="dialog"
           aria-modal="true"
@@ -306,7 +389,7 @@ export const PatchworkGame = () => {
               <div>
                 <span className="block text-[10px] text-slate-400">ENERGY USED</span>
                 <span className="text-lg font-bold text-orange-400">
-                  {movesUsed} / {dailyPuzzle.moveLimit}
+                  {movesUsed} / {activePuzzle.moveLimit}
                 </span>
               </div>
               <div>
@@ -332,7 +415,7 @@ export const PatchworkGame = () => {
       {showStatsModal && (
         <PersonalStatsModal
           stats={personalStats}
-          username={context.username}
+          username={username}
           onClose={() => setShowStatsModal(false)}
         />
       )}

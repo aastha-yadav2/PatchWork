@@ -40,6 +40,11 @@ import {
   createDefaultStats,
   resetMemoryStats,
 } from './statsStorage';
+import {
+  createInitialLifecycleState,
+  isRenderablePuzzle,
+  puzzleLifecycleReducer,
+} from './puzzleLifecycle';
 
 const { N, E, S, W } = Direction;
 
@@ -1344,4 +1349,209 @@ test('corrupted storage gracefully falls back to clean default stats without cra
     assert.equal(safe.currentStreak, 0);
     assert.deepEqual(safe.completionHistory, {});
   }
+});
+
+// ==========================================
+// PUZZLE RENDERING & LOADING RELIABILITY TESTS
+// ==========================================
+
+test('1. puzzle enters loading state cleanly when initial puzzle data is unavailable', () => {
+  const state = createInitialLifecycleState({
+    puzzle: undefined,
+    dateKey: '2026-12-01',
+    isCompletedToday: false,
+  });
+
+  assert.equal(state.phase, 'loading');
+  assert.equal(state.puzzle, null);
+  assert.equal(state.tiles.length, 0);
+  assert.equal(state.errorMessage, null);
+});
+
+test('2. puzzle appears immediately once valid puzzle data becomes available', () => {
+  const puzzle = CURATED_PUZZLE_POOL[0]!;
+  const loadingState = createInitialLifecycleState({
+    puzzle: null,
+    dateKey: '2026-12-01',
+    isCompletedToday: false,
+  });
+
+  const readyState = puzzleLifecycleReducer(loadingState, {
+    type: 'PUZZLE_READY',
+    puzzle,
+    dateKey: '2026-12-01',
+    isCompletedToday: false,
+  });
+
+  assert.equal(readyState.phase, 'playing');
+  assert.equal(readyState.puzzle?.id, puzzle.id);
+  assert.equal(readyState.tiles.length, 25);
+  assert.equal(readyState.movesUsed, 0);
+});
+
+test('3. board remains visible and preserves progress after repeated re-renders / PUZZLE_READY calls', () => {
+  const puzzle = CURATED_PUZZLE_POOL[0]!;
+  let state = createInitialLifecycleState({
+    puzzle,
+    dateKey: '2026-12-01',
+    isCompletedToday: false,
+  });
+
+  // Player makes a move
+  state = puzzleLifecycleReducer(state, { type: 'ROTATE_TILE', tileId: 'tile-2-1' });
+  assert.equal(state.movesUsed, 1);
+  const tilesAfterMove = state.tiles;
+
+  // Simulated re-render / cloned puzzle object reference
+  const clonedPuzzle = { ...puzzle, tiles: [...puzzle.tiles] };
+  state = puzzleLifecycleReducer(state, {
+    type: 'PUZZLE_READY',
+    puzzle: clonedPuzzle,
+    dateKey: '2026-12-01',
+    isCompletedToday: false,
+  });
+
+  assert.equal(state.phase, 'playing');
+  assert.equal(state.movesUsed, 1);
+  assert.strictEqual(state.tiles, tilesAfterMove, 'Active board tiles must not be overwritten');
+});
+
+test('4. board state does not reset during unrelated state changes (INIT_START / late errors)', () => {
+  const puzzle = CURATED_PUZZLE_POOL[0]!;
+  let state = createInitialLifecycleState({
+    puzzle,
+    dateKey: '2026-12-01',
+    isCompletedToday: false,
+  });
+  state = puzzleLifecycleReducer(state, { type: 'ROTATE_TILE', tileId: 'tile-2-1' });
+
+  // Unrelated INIT_START or late async failure must not disturb active board
+  const afterInit = puzzleLifecycleReducer(state, { type: 'INIT_START', dateKey: '2026-12-01' });
+  assert.equal(afterInit.phase, 'playing');
+  assert.equal(afterInit.movesUsed, 1);
+
+  const afterLateError = puzzleLifecycleReducer(afterInit, {
+    type: 'PUZZLE_FAILED',
+    errorMessage: 'Late transient error',
+  });
+  assert.equal(afterLateError.phase, 'playing');
+  assert.equal(afterLateError.movesUsed, 1);
+  assert.equal(afterLateError.tiles.length, 25);
+});
+
+test('5. rapid tile rotations maintain synchronized move counts and atomic rotation state', () => {
+  const puzzle = CURATED_PUZZLE_POOL[0]!;
+  let state = createInitialLifecycleState({
+    puzzle,
+    dateKey: '2026-12-01',
+    isCompletedToday: false,
+  });
+
+  const initialRot = state.tiles.find((t) => t.id === 'tile-2-1')!.rotation;
+
+  // 5 rapid sequential clicks on a rotatable tile + 1 click on a non-rotatable blocked tile
+  state = puzzleLifecycleReducer(state, { type: 'ROTATE_TILE', tileId: 'tile-2-1' });
+  state = puzzleLifecycleReducer(state, { type: 'ROTATE_TILE', tileId: 'tile-0-0' }); // blocked -> ignored
+  state = puzzleLifecycleReducer(state, { type: 'ROTATE_TILE', tileId: 'tile-2-1' });
+  state = puzzleLifecycleReducer(state, { type: 'ROTATE_TILE', tileId: 'tile-2-1' });
+  state = puzzleLifecycleReducer(state, { type: 'ROTATE_TILE', tileId: 'tile-2-1' });
+  state = puzzleLifecycleReducer(state, { type: 'ROTATE_TILE', tileId: 'tile-2-1' });
+
+  assert.equal(state.movesUsed, 5);
+  const finalRot = state.tiles.find((t) => t.id === 'tile-2-1')!.rotation;
+  assert.equal(finalRot, (initialRot + 5 * 90) % 360);
+});
+
+test('6. reset during normal gameplay restores initial layout and retains current daily puzzle', () => {
+  const puzzle = CURATED_PUZZLE_POOL[0]!;
+  let state = createInitialLifecycleState({
+    puzzle,
+    dateKey: '2026-12-01',
+    isCompletedToday: true,
+  });
+
+  state = puzzleLifecycleReducer(state, { type: 'ROTATE_TILE', tileId: 'tile-2-1' });
+  state = puzzleLifecycleReducer(state, { type: 'ROTATE_TILE', tileId: 'tile-2-2' });
+  assert.equal(state.movesUsed, 2);
+
+  state = puzzleLifecycleReducer(state, { type: 'RESET_PUZZLE' });
+  assert.equal(state.phase, 'playing');
+  assert.equal(state.movesUsed, 0);
+  assert.equal(state.puzzle?.id, puzzle.id);
+  assert.equal(state.isCompletedToday, true);
+  assert.equal(state.tiles.length, 25);
+});
+
+test('7. repeated opening/closing or remounting of expanded mode initializes deterministically', () => {
+  const date = new Date('2026-12-01T14:00:00.000Z');
+  const dateKey = getUtcDateKey(date);
+
+  for (let mount = 0; mount < 3; mount++) {
+    const puzzle = getDailyPuzzle(date);
+    const state = createInitialLifecycleState({
+      puzzle,
+      dateKey,
+      isCompletedToday: mount > 0,
+    });
+    assert.equal(state.phase, 'playing');
+    assert.equal(state.puzzle?.id, puzzle.id);
+    assert.equal(state.tiles.length, 25);
+  }
+});
+
+test('8. daily puzzle remains consistent during the current session', () => {
+  const puzzleA = getDailyPuzzle(new Date('2026-12-01T00:01:00.000Z'));
+  const puzzleB = getDailyPuzzle(new Date('2026-12-01T23:59:00.000Z'));
+  assert.equal(puzzleA.id, puzzleB.id);
+  assert.equal(isRenderablePuzzle(puzzleA), true);
+});
+
+test('9. loading state transitions cleanly to gameplay without artificial delay', () => {
+  const loading = createInitialLifecycleState({
+    puzzle: undefined,
+    dateKey: '2026-12-01',
+    isCompletedToday: false,
+  });
+  assert.equal(loading.phase, 'loading');
+
+  const ready = puzzleLifecycleReducer(loading, {
+    type: 'PUZZLE_READY',
+    puzzle: CURATED_PUZZLE_POOL[1]!,
+    dateKey: '2026-12-01',
+    isCompletedToday: false,
+  });
+  assert.equal(ready.phase, 'playing');
+  assert.equal(ready.tiles.length, 25);
+});
+
+test('10. failure and retry behavior recovers cleanly when initialization fails', () => {
+  const loading = createInitialLifecycleState({
+    puzzle: undefined,
+    dateKey: '2026-12-01',
+    isCompletedToday: false,
+  });
+
+  const failed = puzzleLifecycleReducer(loading, {
+    type: 'PUZZLE_FAILED',
+    errorMessage: 'Network timeout',
+  });
+  assert.equal(failed.phase, 'error');
+  assert.equal(failed.errorMessage, 'Network timeout');
+  assert.equal(failed.tiles.length, 0);
+
+  const retrying = puzzleLifecycleReducer(failed, {
+    type: 'RETRY_LOAD',
+    dateKey: '2026-12-01',
+  });
+  assert.equal(retrying.phase, 'loading');
+  assert.equal(retrying.errorMessage, null);
+
+  const recovered = puzzleLifecycleReducer(retrying, {
+    type: 'PUZZLE_READY',
+    puzzle: CURATED_PUZZLE_POOL[0]!,
+    dateKey: '2026-12-01',
+    isCompletedToday: false,
+  });
+  assert.equal(recovered.phase, 'playing');
+  assert.equal(recovered.tiles.length, 25);
 });
