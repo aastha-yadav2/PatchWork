@@ -1555,3 +1555,41 @@ test('10. failure and retry behavior recovers cleanly when initialization fails'
   assert.equal(recovered.phase, 'playing');
   assert.equal(recovered.tiles.length, 25);
 });
+
+test('loadPersonalStats auto-discovers completed daily record without stack overflow recursion', () => {
+  resetMemoryStats();
+  const refDate = new Date('2026-12-05T12:00:00.000Z');
+  const dateKey = getUtcDateKey(refDate);
+
+  // Save a completed daily record in completionStorage while statsStorage has no entry for dateKey
+  saveDailyCompletion({
+    dateKey,
+    puzzleId: 'sector-084',
+    completed: true,
+    movesUsed: 10,
+    completedAt: '2026-12-05T11:00:00.000Z',
+    receiversRestored: 3,
+  });
+
+  // Previously this caused infinite mutual recursion: loadPersonalStats -> recordPersonalCompletion -> loadPersonalStats
+  const stats = loadPersonalStats(refDate);
+  assert.equal(stats.totalCompleted, 1);
+  assert.equal(stats.totalReceiversRestored, 3);
+  assert.equal(stats.bestMoves, 10);
+  assert.equal(stats.completionHistory[dateKey]?.movesUsed, 10);
+
+  // Subsequent replay optimization remains accurate
+  const optimized = recordPersonalCompletion(
+    {
+      dateKey,
+      puzzleId: 'sector-084',
+      completed: true,
+      movesUsed: 8,
+      completedAt: '2026-12-05T12:00:00.000Z',
+      receiversRestored: 3,
+    },
+    refDate
+  );
+  assert.equal(optimized.totalCompleted, 1);
+  assert.equal(optimized.bestMoves, 8);
+});

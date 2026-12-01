@@ -288,6 +288,44 @@ export function migrateStats(raw: unknown, refDate: Date = new Date()): Personal
 }
 
 /**
+ * Applies a completion record to an already-loaded PersonalStats object
+ * without re-entering loadPersonalStats.
+ */
+function applyCompletionRecord(
+  stats: PersonalStats,
+  record: DailyCompletionRecord,
+  refDate: Date
+): PersonalStats {
+  const existing = stats.completionHistory[record.dateKey];
+  const actualReceivers = getReceiversForRecord(record);
+
+  if (existing) {
+    // Replay / Move Optimization attempt:
+    // Only update if moves are strictly better than existing
+    if (record.movesUsed < existing.movesUsed) {
+      existing.movesUsed = record.movesUsed;
+      existing.completedAt = record.completedAt;
+    }
+    // Ensure receiversRestored is set accurately
+    if (!existing.receiversRestored) {
+      existing.receiversRestored = actualReceivers;
+    }
+    recomputeStatsAggregates(stats, refDate);
+    return stats;
+  }
+
+  // First unique completion for this date:
+  stats.completionHistory[record.dateKey] = {
+    ...record,
+    receiversRestored: actualReceivers,
+    communityContributed: Boolean(record.communityContributed),
+  };
+
+  recomputeStatsAggregates(stats, refDate);
+  return stats;
+}
+
+/**
  * Loads personal stats with automatic migration from v1 storage and completion storage.
  */
 export function loadPersonalStats(refDate: Date = new Date()): PersonalStats {
@@ -325,7 +363,8 @@ export function loadPersonalStats(refDate: Date = new Date()): PersonalStats {
   const todayKey = getUtcDateKey(refDate);
   const todayRecord = getDailyCompletion(todayKey);
   if (todayRecord && todayRecord.completed && !stats.completionHistory[todayKey]) {
-    stats = recordPersonalCompletion(todayRecord, refDate);
+    stats = applyCompletionRecord(stats, todayRecord, refDate);
+    savePersonalStats(stats);
   } else {
     recomputeStatsAggregates(stats, refDate);
   }
@@ -361,33 +400,7 @@ export function recordPersonalCompletion(
   refDate: Date = new Date()
 ): PersonalStats {
   const stats = loadPersonalStats(refDate);
-  const existing = stats.completionHistory[record.dateKey];
-  const actualReceivers = getReceiversForRecord(record);
-
-  if (existing) {
-    // Replay / Move Optimization attempt:
-    // Only update if moves are strictly better than existing
-    if (record.movesUsed < existing.movesUsed) {
-      existing.movesUsed = record.movesUsed;
-      existing.completedAt = record.completedAt;
-    }
-    // Ensure receiversRestored is set accurately
-    if (!existing.receiversRestored) {
-      existing.receiversRestored = actualReceivers;
-    }
-    recomputeStatsAggregates(stats, refDate);
-    savePersonalStats(stats);
-    return stats;
-  }
-
-  // First unique completion for this date:
-  stats.completionHistory[record.dateKey] = {
-    ...record,
-    receiversRestored: actualReceivers,
-    communityContributed: Boolean(record.communityContributed),
-  };
-
-  recomputeStatsAggregates(stats, refDate);
+  applyCompletionRecord(stats, record, refDate);
   savePersonalStats(stats);
   return stats;
 }
