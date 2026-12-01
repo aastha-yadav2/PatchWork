@@ -97,16 +97,30 @@ export function createInitialLifecycleState(params: {
     };
   }
 
-  return {
-    phase: 'playing',
-    puzzle,
-    dateKey,
-    tiles: initializePuzzle(puzzle),
-    movesUsed: 0,
-    isCompletedToday,
-    errorMessage: null,
-    winEventSeq: 0,
-  };
+  try {
+    return {
+      phase: 'playing',
+      puzzle,
+      dateKey,
+      tiles: initializePuzzle(puzzle),
+      movesUsed: 0,
+      isCompletedToday,
+      errorMessage: null,
+      winEventSeq: 0,
+    };
+  } catch (err) {
+    return {
+      phase: 'error',
+      puzzle: null,
+      dateKey,
+      tiles: [],
+      movesUsed: 0,
+      isCompletedToday,
+      errorMessage:
+        err instanceof Error ? err.message : 'Unable to initialize sector grid.',
+      winEventSeq: 0,
+    };
+  }
 }
 
 /**
@@ -171,16 +185,28 @@ export function puzzleLifecycleReducer(
         return state;
       }
 
-      return {
-        phase: 'playing',
-        puzzle: action.puzzle,
-        dateKey: action.dateKey,
-        tiles: initializePuzzle(action.puzzle),
-        movesUsed: 0,
-        isCompletedToday: action.isCompletedToday,
-        errorMessage: null,
-        winEventSeq: state.winEventSeq,
-      };
+      try {
+        return {
+          phase: 'playing',
+          puzzle: action.puzzle,
+          dateKey: action.dateKey,
+          tiles: initializePuzzle(action.puzzle),
+          movesUsed: 0,
+          isCompletedToday: action.isCompletedToday,
+          errorMessage: null,
+          winEventSeq: state.winEventSeq,
+        };
+      } catch (err) {
+        return {
+          ...state,
+          phase: 'error',
+          puzzle: null,
+          tiles: [],
+          dateKey: action.dateKey,
+          errorMessage:
+            err instanceof Error ? err.message : 'Unable to initialize sector grid.',
+        };
+      }
     }
 
     case 'PUZZLE_FAILED': {

@@ -10,6 +10,7 @@ import { loadPersonalStats } from './game/statsStorage';
 import { PersonalStatsModal } from './game/PersonalStatsModal';
 import { MilestoneCelebration } from './game/MilestoneCelebration';
 import { calculateMilestone } from '../shared/community';
+import { ErrorBoundary } from './game/ErrorBoundary';
 
 export const Splash = () => {
   const username = context?.username ?? null;
@@ -355,6 +356,8 @@ export const Splash = () => {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Splash />
+    <ErrorBoundary>
+      <Splash />
+    </ErrorBoundary>
   </StrictMode>
 );
