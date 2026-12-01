@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import type { PersonalStats } from './statsStorage';
 
 interface PersonalStatsModalProps {
@@ -15,17 +16,28 @@ export const PersonalStatsModal = ({
     (a, b) => b.dateKey.localeCompare(a.dateKey)
   );
 
+  // Handle Esc key to close dialog
+  useEffect(() => {
+    const handleKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="stats-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md animate-entrance"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md animate-entrance overflow-y-auto"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="relative w-full max-w-sm rounded-2xl border-2 border-cyan-500/50 bg-slate-900 p-5 text-left font-mono text-slate-100 shadow-[0_0_35px_rgba(0,240,255,0.3)] flex flex-col gap-4">
+      <div className="relative w-full max-w-sm rounded-2xl border-2 border-cyan-500/50 bg-slate-900 p-4 sm:p-5 text-left font-mono text-slate-100 shadow-[0_0_35px_rgba(0,240,255,0.3)] flex flex-col gap-3.5 my-auto max-h-[92vh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-cyan-900/50 pb-3">
           <div className="flex items-center gap-2">

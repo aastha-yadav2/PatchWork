@@ -17,15 +17,15 @@ export const CircuitBoard = ({
   disabled = false,
 }: CircuitBoardProps) => {
   return (
-    <div className="relative mx-auto aspect-square w-full max-w-[420px] rounded-2xl border border-cyan-900/50 bg-slate-950/90 p-2 shadow-2xl backdrop-blur-md sm:p-3">
+    <div className="circuit-board-chassis relative mx-auto aspect-square w-full max-w-[420px] rounded-2xl p-2 backdrop-blur-md sm:p-3">
       {/* Corner Tech Brackets */}
-      <div className="pointer-events-none absolute -top-1 -left-1 h-4 w-4 rounded-tl border-t-2 border-l-2 border-cyan-400" />
-      <div className="pointer-events-none absolute -top-1 -right-1 h-4 w-4 rounded-tr border-t-2 border-r-2 border-cyan-400" />
-      <div className="pointer-events-none absolute -bottom-1 -left-1 h-4 w-4 rounded-bl border-b-2 border-l-2 border-cyan-400" />
-      <div className="pointer-events-none absolute -bottom-1 -right-1 h-4 w-4 rounded-br border-b-2 border-r-2 border-cyan-400" />
+      <div className="pointer-events-none absolute -top-1 -left-1 h-4 w-4 rounded-tl border-t-2 border-l-2 border-[#00e5ff] shadow-[0_0_8px_rgba(0,229,255,0.45)]" />
+      <div className="pointer-events-none absolute -top-1 -right-1 h-4 w-4 rounded-tr border-t-2 border-r-2 border-[#00e5ff] shadow-[0_0_8px_rgba(0,229,255,0.45)]" />
+      <div className="pointer-events-none absolute -bottom-1 -left-1 h-4 w-4 rounded-bl border-b-2 border-l-2 border-[#00e5ff] shadow-[0_0_8px_rgba(0,229,255,0.45)]" />
+      <div className="pointer-events-none absolute -bottom-1 -right-1 h-4 w-4 rounded-br border-b-2 border-r-2 border-[#00e5ff] shadow-[0_0_8px_rgba(0,229,255,0.45)]" />
 
       {/* 5x5 Grid Container */}
-      <div className="grid h-full w-full grid-cols-5 gap-1 sm:gap-1.5">
+      <div className="grid h-full w-full grid-cols-5 gap-1.5 sm:gap-2">
         {tiles.map((tile) => (
           <CircuitTile
             key={tile.id}

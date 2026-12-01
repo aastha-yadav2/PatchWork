@@ -185,8 +185,13 @@ export const PatchworkGame = () => {
 
       {/* VICTORY OVERLAY MODAL */}
       {gameStatus === 'won' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md animate-entrance">
-          <div className="relative w-full max-w-sm rounded-2xl border-2 border-cyan-400 bg-slate-900 p-6 text-center shadow-[0_0_40px_rgba(0,240,255,0.4)]">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="victory-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md animate-entrance overflow-y-auto"
+        >
+          <div className="relative w-full max-w-sm rounded-2xl border-2 border-cyan-400 bg-slate-900 p-5 sm:p-6 text-center shadow-[0_0_40px_rgba(0,240,255,0.4)] my-auto max-h-[92vh] overflow-y-auto">
             <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full border border-cyan-400 bg-cyan-950 text-cyan-300 glow-cyan-md">
               <svg className="h-8 w-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                 <path d="M20 6L9 17l-5-5" strokeLinecap="round" strokeLinejoin="round" />
@@ -194,7 +199,7 @@ export const PatchworkGame = () => {
             </div>
 
             <span className="font-mono text-xs font-bold tracking-widest text-cyan-400">SIGNAL SYNCHRONIZED</span>
-            <h2 className="mt-1 text-2xl font-black text-white text-glow-cyan">NETWORK RESTORED!</h2>
+            <h2 id="victory-modal-title" className="mt-1 text-2xl font-black text-white text-glow-cyan">NETWORK RESTORED!</h2>
             <p className="mt-2 text-xs leading-relaxed text-slate-300">
               All {simulation.totalReceivers} sector receivers are fully powered. Daily challenge completed for {dateKey}.
             </p>
@@ -276,8 +281,13 @@ export const PatchworkGame = () => {
 
       {/* DEFEAT OVERLAY MODAL */}
       {gameStatus === 'lost' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md animate-entrance">
-          <div className="relative w-full max-w-sm rounded-2xl border-2 border-orange-500 bg-slate-900 p-6 text-center shadow-[0_0_40px_rgba(255,115,0,0.3)]">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="defeat-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md animate-entrance overflow-y-auto"
+        >
+          <div className="relative w-full max-w-sm rounded-2xl border-2 border-orange-500 bg-slate-900 p-5 sm:p-6 text-center shadow-[0_0_40px_rgba(255,115,0,0.3)] my-auto max-h-[92vh] overflow-y-auto">
             <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full border border-orange-500 bg-orange-950/70 text-orange-400 glow-orange-sm">
               <svg className="h-8 w-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                 <circle cx="12" cy="12" r="10" />
@@ -287,7 +297,7 @@ export const PatchworkGame = () => {
             </div>
 
             <span className="font-mono text-xs font-bold tracking-widest text-orange-400">ENERGY DEPLETED</span>
-            <h2 className="mt-1 text-2xl font-black text-white">GRID SHUTDOWN</h2>
+            <h2 id="defeat-modal-title" className="mt-1 text-2xl font-black text-white">GRID SHUTDOWN</h2>
             <p className="mt-2 text-xs leading-relaxed text-slate-300">
               The move budget reached zero before all receivers could be energized. The circuit remains broken.
             </p>

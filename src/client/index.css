@@ -1,14 +1,89 @@
 @import 'tailwindcss';
 
+:root {
+  --pw-bg-void: #070b13;
+  --pw-board-bg: #080f19;
+  --pw-board-panel: #0b1421;
+  --pw-tile-surface: #080f19;
+  --pw-tile-surface-elevated: #0b1421;
+  --pw-tile-surface-powered: #101c2b;
+  --pw-tile-border: #263b50;
+  --pw-tile-border-powered: rgba(0, 229, 255, 0.55);
+  --pw-wire-unpowered: #2f4c66;
+  --pw-wire-powered: #00e5ff;
+  --pw-amber-dormant: #f59e0b;
+  --pw-orange-core: #ff7300;
+}
+
+html,
+body {
+  background-color: var(--pw-bg-void);
+  color-scheme: dark;
+}
+
 @layer utilities {
   .bg-grid-pattern {
-    background-color: #070b13;
+    background-color: var(--pw-bg-void);
     background-image: 
       radial-gradient(ellipse 90% 60% at 50% -10%, rgba(0, 240, 255, 0.12) 0%, transparent 70%),
       radial-gradient(ellipse 60% 40% at 50% 100%, rgba(255, 122, 0, 0.05) 0%, transparent 70%),
       linear-gradient(to right, rgba(0, 240, 255, 0.035) 1px, transparent 1px),
       linear-gradient(to bottom, rgba(0, 240, 255, 0.035) 1px, transparent 1px);
     background-size: 100% 100%, 100% 100%, 20px 20px, 20px 20px;
+  }
+
+  .circuit-board-chassis {
+    background-color: var(--pw-board-bg);
+    background-image:
+      radial-gradient(circle at 50% 50%, rgba(0, 229, 255, 0.06) 0%, transparent 72%),
+      linear-gradient(160deg, var(--pw-board-panel) 0%, var(--pw-board-bg) 100%),
+      linear-gradient(to right, rgba(38, 59, 80, 0.16) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(38, 59, 80, 0.16) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 16px 16px, 16px 16px;
+    border: 1px solid var(--pw-tile-border);
+    box-shadow:
+      inset 0 1px 0 rgba(148, 163, 184, 0.08),
+      inset 0 0 24px rgba(2, 6, 23, 0.85),
+      0 20px 45px rgba(2, 6, 23, 0.85);
+  }
+
+  .circuit-tile-module {
+    background: linear-gradient(155deg, var(--pw-tile-surface-elevated) 0%, var(--pw-tile-surface) 100%);
+    border: 1px solid var(--pw-tile-border);
+    box-shadow:
+      inset 0 1px 0 rgba(148, 163, 184, 0.1),
+      inset 0 -1px 0 rgba(2, 6, 23, 0.85),
+      0 2px 5px rgba(2, 6, 23, 0.65);
+  }
+
+  .circuit-tile-powered {
+    background: linear-gradient(155deg, var(--pw-tile-surface-powered) 0%, var(--pw-tile-surface-elevated) 100%);
+    border: 1px solid var(--pw-tile-border-powered);
+    box-shadow:
+      inset 0 1px 0 rgba(0, 229, 255, 0.22),
+      0 0 12px rgba(0, 229, 255, 0.18);
+  }
+
+  .circuit-tile-recessed {
+    background: linear-gradient(155deg, #09101a 0%, #060b12 100%);
+    border: 1px solid #1b2c3e;
+    box-shadow: inset 0 2px 5px rgba(2, 6, 23, 0.85);
+  }
+
+  .circuit-tile-interactive:hover {
+    border-color: rgba(0, 229, 255, 0.72);
+    box-shadow:
+      inset 0 1px 0 rgba(0, 229, 255, 0.24),
+      0 0 12px rgba(0, 229, 255, 0.22);
+  }
+
+  .circuit-tile-interactive:active {
+    transform: scale(0.96);
+    filter: brightness(1.16);
+    border-color: #00e5ff;
+    box-shadow:
+      inset 0 0 14px rgba(0, 229, 255, 0.3),
+      0 0 10px rgba(0, 229, 255, 0.28);
   }
 
   .glow-cyan-sm {
@@ -74,6 +149,17 @@
   }
 }
 
+@keyframes sourceHaloPulse {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.75;
+    transform: scale(1.04);
+  }
+}
+
 .animate-signal-pulse {
   animation: signalPulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
@@ -91,11 +177,19 @@
   animation: fadeInRise 0.45s ease-out forwards;
 }
 
+.animate-source-halo {
+  transform-origin: center;
+  transform-box: fill-box;
+  animation: sourceHaloPulse 2.6s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-signal-pulse,
-  .animate-beacon,
-  .animate-energy-line,
-  .animate-entrance {
-    animation: none !important;
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
