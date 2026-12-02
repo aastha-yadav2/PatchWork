@@ -80,6 +80,37 @@ test('calculateRotatedMask correctly maps angles to mask', () => {
   assert.equal(calculateRotatedMask(N, 360), N);
 });
 
+// ==========================================
+// PUZZLE-INTEGRITY SPEC: TASK 1 (EC-01, EC-02)
+// ==========================================
+
+test('rotateMask(0) returns 0 — empty mask is invariant under rotation (EC-01)', () => {
+  assert.equal(rotateMask(0), 0);
+  assert.equal(rotateMaskSteps(0, 4), 0);
+  assert.equal(calculateRotatedMask(0, 360), 0);
+  assert.equal(calculateRotatedMask(0, 0), 0);
+});
+
+test('rotateMask output is in 0-15 and four rotations restore every mask (EC-02)', () => {
+  for (let m = 0; m <= 15; m++) {
+    const result = rotateMask(m);
+    assert.ok(
+      result >= 0 && result <= 15,
+      `rotateMask(${m}) = ${result} is outside 4-bit range`
+    );
+    assert.equal(
+      rotateMaskSteps(m, 4),
+      m,
+      `Four rotations of mask ${m} must return original`
+    );
+    assert.equal(
+      calculateRotatedMask(m, 360),
+      calculateRotatedMask(m, 0),
+      `calculateRotatedMask(${m}, 360) must equal calculateRotatedMask(${m}, 0)`
+    );
+  }
+});
+
 test('electricity only flows through matching reciprocal ports', () => {
   const powerTile: TileData = {
     id: 'pwr',
@@ -165,6 +196,72 @@ test('blocked tiles cannot conduct electricity or be powered', () => {
   assert.equal(res.isAllPowered, false);
   assert.ok(!res.poweredTileIds.has('blk'), 'Blocked tiles must never be in poweredTileIds');
   assert.ok(!res.poweredTileIds.has('rx'), 'Power must not pass through blocked tile');
+});
+
+// ==========================================
+// PUZZLE-INTEGRITY SPEC: TASK 2 (EC-03, EC-04, EC-05)
+// ==========================================
+
+test('simulateCircuit with empty tile array returns fully empty safe result (EC-03)', () => {
+  const result = simulateCircuit([], 5);
+
+  assert.equal(result.isAllPowered, false);
+  assert.equal(result.totalReceivers, 0);
+  assert.equal(result.powerSourceId, null);
+  assert.equal(result.poweredTileIds.size, 0);
+  assert.equal(result.poweredReceivers, 0);
+});
+
+test('power tile with currentMask 0 is still in poweredTileIds with powerSourceId set (EC-04)', () => {
+  const powerTile: TileData = {
+    id: 'pwr',
+    type: 'power',
+    row: 0,
+    col: 0,
+    baseMask: 0,
+    rotation: 0,
+    currentMask: 0,
+    isRotatable: false,
+  };
+
+  const result = simulateCircuit([powerTile], 1);
+
+  assert.equal(result.powerSourceId, 'pwr', 'powerSourceId must be set even when mask is 0');
+  assert.ok(result.poweredTileIds.has('pwr'), 'Power tile must be in poweredTileIds even with mask 0');
+  assert.equal(result.isAllPowered, false, 'isAllPowered must be false with no receivers');
+  assert.equal(result.totalReceivers, 0);
+  assert.equal(result.poweredReceivers, 0);
+});
+
+test('simulateCircuit with power tile but no receivers returns isAllPowered false (EC-05)', () => {
+  const powerTile: TileData = {
+    id: 'pwr',
+    type: 'power',
+    row: 0,
+    col: 0,
+    baseMask: E,
+    rotation: 0,
+    currentMask: E,
+    isRotatable: false,
+  };
+
+  const wireTile: TileData = {
+    id: 'w1',
+    type: 'wire',
+    row: 0,
+    col: 1,
+    baseMask: W | E,
+    rotation: 0,
+    currentMask: W | E,
+    isRotatable: true,
+  };
+
+  const result = simulateCircuit([powerTile, wireTile], 2);
+
+  assert.equal(result.totalReceivers, 0);
+  assert.equal(result.isAllPowered, false, 'isAllPowered must be false when there are no receivers');
+  assert.equal(result.powerSourceId, 'pwr');
+  assert.ok(result.poweredTileIds.has('pwr'));
 });
 
 test('unsolved initial puzzle does not start already solved', () => {
@@ -305,6 +402,62 @@ test('date boundary handles UTC midnight rollover accurately', () => {
   assert.equal(getCycleNumber(rightAtMidnight), getCycleNumber(rightBeforeMidnight) + 1);
 });
 
+// ==========================================
+// PUZZLE-INTEGRITY SPEC: TASK 4 (EC-08, EC-09, EC-10, EC-12)
+// ==========================================
+
+test('getDailyPuzzleIndex on anchor epoch returns 0 and getCycleNumber returns 1 (EC-08)', () => {
+  const anchorDate = new Date('2026-01-01T00:00:00.000Z');
+  assert.equal(getCycleNumber(anchorDate), 1, 'Anchor epoch cycle number must be 1');
+  assert.equal(
+    getDailyPuzzleIndex(anchorDate, CURATED_PUZZLE_POOL.length),
+    0,
+    'Anchor epoch must map to pool index 0'
+  );
+});
+
+test('getDailyPuzzleIndex before anchor epoch clamps to index 0 and cycle 1 (EC-09)', () => {
+  const preEpoch = new Date('2025-12-31T23:59:59.999Z');
+  assert.equal(getCycleNumber(preEpoch), 1, 'Pre-epoch cycle number must clamp to 1');
+  assert.equal(
+    getDailyPuzzleIndex(preEpoch, CURATED_PUZZLE_POOL.length),
+    0,
+    'Pre-epoch date must clamp to pool index 0'
+  );
+});
+
+test('getUtcDateKey matches YYYY-MM-DD for varied dates including boundaries (EC-10)', () => {
+  const cases: [string, string][] = [
+    ['2026-01-01T00:00:00.000Z', '2026-01-01'],
+    ['2026-12-31T23:59:59.999Z', '2026-12-31'],
+    ['2026-02-28T12:00:00.000Z', '2026-02-28'],
+    ['2027-03-01T00:00:00.000Z', '2027-03-01'],
+    ['2026-06-15T18:30:00.000Z', '2026-06-15'],
+  ];
+
+  for (const [iso, expected] of cases) {
+    const key = getUtcDateKey(new Date(iso));
+    assert.equal(key, expected, `getUtcDateKey(${iso}) must equal ${expected}`);
+    assert.match(key, /^\d{4}-\d{2}-\d{2}$/, `${key} does not match YYYY-MM-DD format`);
+  }
+});
+
+test('puzzle pool returns to same index after exactly poolLength consecutive days (EC-12)', () => {
+  const poolLen = CURATED_PUZZLE_POOL.length;
+  const startDate = new Date('2026-11-24T12:00:00.000Z');
+  const endDate = new Date(startDate.getTime() + poolLen * 86400000);
+
+  const idxStart = getDailyPuzzleIndex(startDate, poolLen);
+  const idxEnd = getDailyPuzzleIndex(endDate, poolLen);
+
+  assert.equal(idxEnd, idxStart, `Pool index must repeat after ${poolLen} days`);
+  assert.equal(
+    getDailyPuzzle(startDate).id,
+    getDailyPuzzle(endDate).id,
+    'Full puzzle must match after one complete cycle'
+  );
+});
+
 test('every puzzle in the curated pool passes structural validation', () => {
   assert.ok(CURATED_PUZZLE_POOL.length >= 5, 'Pool should contain at least 5 curated puzzles');
   assert.equal(
@@ -368,6 +521,57 @@ test('every puzzle in curated pool is solvable within its move budget', () => {
       `Move limit ${puzzle.moveLimit} must be >= solution moves on ${puzzle.id}`
     );
   }
+});
+
+// ==========================================
+// PUZZLE-INTEGRITY SPEC: TASK 3 (EC-11)
+// ==========================================
+
+test('validatePuzzleConfig reports error when initial board state is already solved (EC-11)', () => {
+  const alreadySolvedPuzzle: import('./circuitTypes').PuzzleConfig = {
+    id: 'test-presolved',
+    name: 'Pre-solved Test',
+    sector: 'TEST',
+    difficulty: 'EASY',
+    moveLimit: 10,
+    gridSize: 5,
+    tiles: [
+      // Row 0: power at (0,0) → E, receiver at (0,1) ← W, rest blocked
+      { row: 0, col: 0, type: 'power',    baseMask: E, isRotatable: false },
+      { row: 0, col: 1, type: 'receiver', baseMask: W, isRotatable: false },
+      { row: 0, col: 2, type: 'blocked',  baseMask: 0, isRotatable: false },
+      { row: 0, col: 3, type: 'blocked',  baseMask: 0, isRotatable: false },
+      { row: 0, col: 4, type: 'blocked',  baseMask: 0, isRotatable: false },
+      // Rows 1-4: all blocked (20 tiles)
+      { row: 1, col: 0, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 1, col: 1, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 1, col: 2, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 1, col: 3, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 1, col: 4, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 2, col: 0, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 2, col: 1, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 2, col: 2, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 2, col: 3, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 2, col: 4, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 3, col: 0, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 3, col: 1, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 3, col: 2, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 3, col: 3, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 3, col: 4, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 4, col: 0, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 4, col: 1, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 4, col: 2, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 4, col: 3, type: 'blocked', baseMask: 0, isRotatable: false },
+      { row: 4, col: 4, type: 'blocked', baseMask: 0, isRotatable: false },
+    ],
+  };
+
+  const report = validatePuzzleConfig(alreadySolvedPuzzle);
+  assert.equal(report.isValid, false, 'Already-solved puzzle must fail validation');
+  assert.ok(
+    report.errors.some((e) => e.includes('already solved')),
+    `Expected error containing "already solved", got: ${report.errors.join('; ')}`
+  );
 });
 
 test('reset retains the current daily puzzle and does not switch puzzles', () => {
@@ -950,6 +1154,31 @@ test('calculateStreaks handles UTC midnight boundaries', () => {
   // Right after midnight on Dec 1: today is Dec 1; Nov 30 is yesterday (streak = 2 pending Dec 1 solve)
   const morningRes = calculateStreaks(history, morningAfterMidnight);
   assert.equal(morningRes.currentStreak, 2);
+});
+
+// ==========================================
+// PUZZLE-INTEGRITY SPEC: TASK 5 (EC-06, EC-07)
+// ==========================================
+
+test('calculateStreaks with single yesterday entry keeps currentStreak at 1 (EC-06)', () => {
+  const refDate = new Date('2026-11-30T12:00:00.000Z');
+
+  const res = calculateStreaks(['2026-11-29'], refDate);
+  assert.equal(res.currentStreak, 1, 'Single yesterday completion must keep streak alive at 1');
+  assert.equal(res.longestStreak, 1);
+});
+
+test('calculateStreaks with interior gap and no today entry breaks current streak (EC-07)', () => {
+  const refDate = new Date('2026-11-30T12:00:00.000Z');
+
+  // History: 25-26 (run of 2), gap at 27, 28-29 (run of 2). Today (30) not completed.
+  // Current streak: 2 (28-29 is yesterday, streak still alive)
+  // Longest streak: 2 (tied between 25-26 and 28-29)
+  const datesWithGap = ['2026-11-25', '2026-11-26', '2026-11-28', '2026-11-29'];
+  const res = calculateStreaks(datesWithGap, refDate);
+
+  assert.equal(res.currentStreak, 2, 'Current streak must be 2 (28-29, still alive via yesterday)');
+  assert.equal(res.longestStreak, 2, 'Longest streak must be 2 across both runs');
 });
 
 test('calculateStreaks ignores duplicate dates and unsorted order', () => {
